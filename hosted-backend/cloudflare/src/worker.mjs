@@ -337,7 +337,7 @@ function valid(obj) {
   if (typeof spec !== 'string' || spec.length > 5000) {
     return false;
   }
-  obj.specifics = spec || 'Classified by Google Gemini 2.5 Flash';
+  obj.specifics = spec || 'Classified by Google Gemini 3.5 Flash Lite';
   return true;
 }
 
@@ -364,13 +364,7 @@ function parseModelJson(raw) {
 async function gemini(payload, env) {
   const candidateModels = [
     env.GEMINI_MODEL,
-    'gemini-2.0-flash',
-    'gemini-2.0-flash-lite',
-    'gemini-1.5-flash',
-    'gemini-1.5-flash-8b',
-    'gemini-2.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-flash-latest'
+    'gemini-3.5-flash-lite'
   ].filter(Boolean);
 
   const parts = [];
@@ -460,8 +454,7 @@ async function groq(payload, env) {
 
   const candidateModels = [
     env.GROQ_MODEL,
-    'llama-3.1-8b-instant',
-    'llama-3.3-70b-versatile'
+    'openai/gpt-oss-20b'
   ].filter(Boolean);
 
   let lastError = null;
@@ -700,9 +693,9 @@ export async function handle(request, env) {
         suggested_name: proposed,
         proposed_name: proposed,
         metadata: (r.metadata && typeof r.metadata === 'object') ? r.metadata : {},
-        provider: name === 'gemini' ? (outcome.model || env.GEMINI_MODEL || 'gemini-2.0-flash') : name,
-        provider_name: name === 'gemini' ? 'Google Gemini' : 'Groq',
-        model: outcome.model || (name === 'gemini' ? (env.GEMINI_MODEL || 'gemini-2.0-flash') : (env.GROQ_MODEL || 'llama-3.1-8b-instant')),
+        provider: name === 'gemini' ? (outcome.model || env.GEMINI_MODEL || 'gemini-3.5-flash-lite') : name,
+        provider_name: name === 'gemini' ? 'Google Gemini 3.5 Flash Lite' : 'Groq',
+        model: outcome.model || (name === 'gemini' ? (env.GEMINI_MODEL || 'gemini-3.5-flash-lite') : (env.GROQ_MODEL || 'openai/gpt-oss-20b')),
         prompt: {
           system_instruction: classifyPrompt(),
           prompt_question: USER_PROMPT_QUESTION,

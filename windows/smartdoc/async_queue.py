@@ -1,14 +1,14 @@
-"""Asynchronous sequential worker for Gemini 2.5 Flash document classification."""
+"""Asynchronous sequential worker for Gemini 3.5 Flash Lite document classification."""
 import os, sys, time, json, threading, re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from .hosted import classify_hosted
+from .hosted import classify_hosted, extract_text
 from .library import connect, update
 from .indian_taxonomy import classify_and_name_locally, generate_proposed_name, generate_compliant_proposed_name
 from .metadata import build_document_metadata
 
 class SequentialGeminiQueue:
-    """Thread-safe sequential queue that executes Gemini 2.5 Flash inference one document at a time."""
+    """Thread-safe sequential queue that executes Gemini 3.5 Flash Lite inference one document at a time."""
     _instance = None
     _lock = threading.Lock()
 
@@ -84,6 +84,28 @@ class SequentialGeminiQueue:
                 data = target_path.read_bytes()
             if not data or len(data) == 0:
                 raise ValueError(f"Document file '{target_path.name}' is empty (0 bytes on disk)")
+
+            # Local extraction tests if a file has textual content; if none exists, remove from list
+            try:
+                local_text = extract_text(target_path.name, data)
+            except Exception:
+                local_text = ""
+            if len(local_text.strip()) < 5 and target_path.suffix.lower() in ('.docx', '.xlsx', '.doc', '.xls', '.pptx', '.ppt', '.txt', '.pdf'):
+                conn = connect(None)
+                try:
+                    with conn:
+                        conn.execute("DELETE FROM files WHERE path=?", (path_str,))
+                finally:
+                    conn.close()
+                if on_complete:
+                    try:
+                        on_complete(path_str, {'Status': 'NO_TEXT', 'Specifics': 'No textual content extracted'}, None)
+                    except Exception:
+                        pass
+                with self.lock:
+                    self.current_path = None
+                return
+
             result = classify_hosted(
                 target_path.name,
                 data,
@@ -120,7 +142,12 @@ class SequentialGeminiQueue:
         # Thread-safe database connection for writing completed status
         conn = connect(None)
         try:
-            prov_name = (result.get('Provider') if result else None) or ('Groq' if (preferred_provider or '').lower() == 'groq' else 'Google Gemini 2.0 Flash')
+            prov_name = (result.get('Provider') if result else None) or ('Groq' if (preferred_provider or '').lower() == 'groq' else 'Google Gemini 3.5 Flash Lite')
+            if result and result.get('Status') == 'UNCATEGORIZABLE':
+                # File has no usable textual content: remove from list
+                with conn:
+                    conn.execute("DELETE FROM files WHERE path=?", (path_str,))
+                return
             if result and result.get('Status') == 'OK':
                 with self.lock:
                     self.failed_paths.discard(path_str)

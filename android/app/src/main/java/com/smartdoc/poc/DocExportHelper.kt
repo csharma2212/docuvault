@@ -16,6 +16,9 @@ import java.io.FileNotFoundException
 
 fun isCategorizedDoc(d: Doc): Boolean {
     if (d.status.equals("Duplicate", ignoreCase = true)) return false
+    if (d.name.startsWith(".")) return false
+    val uLower = d.uri.lowercase().replace('\\', '/')
+    if (uLower.contains("/duplicates/")) return false
     val cat = d.category.trim()
     if (cat.isBlank()) return false
     if (cat.equals("Other Document", ignoreCase = true)) return false

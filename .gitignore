@@ -100,3 +100,12 @@ $RECYCLE.BIN/
 *.temp
 *.bak
 *.swp
+
+# Temporary UIAutomator dumps and CLI logs
+dump_*.xml
+ui_*.xml
+row*.xml
+temp_dump.xml
+*.vbs
+err.txt
+out.txt

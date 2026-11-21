@@ -1,64 +1,12 @@
 """SmartDocManager Document Metadata Extraction & Search Engine.
-Extracts rich searchable metadata (labs, tests, vendors, entities, dates, identifiers)
-and provides intelligent typeahead suggestions based on document content.
+Extracts rich searchable metadata from API-returned classification entities,
+dates, and identifiers without static dictionaries (Zero Static Lists).
+Provides intelligent search suggestions based solely on scanned document metadata.
 """
 import re, json
 from pathlib import Path
 import pypdfium2 as pdfium
 from .core import MAX_BYTES
-
-# Well-known entity dictionaries for high-precision metadata tag discovery
-LABS_AND_CLINICS = [
-    ("Dr. Lal PathLabs", ["lalpath", "lal path", "dr lal", "lalpathlabs", "dr. lal pathlabs"]),
-    ("SRL Diagnostics", ["srl", "srl diagnostics", "srl lab"]),
-    ("Metropolis Healthcare", ["metropolis", "metropolis healthcare"]),
-    ("Thyrocare", ["thyrocare"]),
-    ("Apollo Diagnostics / Hospital", ["apollo", "apollo diagnostics", "apollo clinic", "apollo hospitals"]),
-    ("Max Healthcare / Lab", ["max lab", "max healthcare", "max hospital"]),
-    ("Medanta", ["medanta"]),
-    ("Fortis Healthcare", ["fortis"]),
-    ("Manipal Hospital", ["manipal"]),
-    ("AIIMS", ["aiims"]),
-    ("PathCare Labs", ["pathcare"]),
-    ("Suburban Diagnostics", ["suburban diagnostics", "suburban"]),
-    ("Quest Diagnostics", ["quest diagnostics"])
-]
-
-MEDICAL_TESTS = [
-    ("LFT (Liver Function Test)", ["lft", "liver function", "bilirubin", "sgot", "sgpt", "alkaline phosphatase", "total protein", "albumin"]),
-    ("CBC (Complete Blood Count)", ["cbc", "complete blood count", "hemoglobin", "wbc", "rbc", "platelet", "hematocrit", "leukocyte", "neutrophils", "lymphocytes"]),
-    ("KFT / RFT (Kidney Function Test)", ["kft", "rft", "kidney function", "renal function", "creatinine", "urea", "blood urea nitrogen", "uric acid"]),
-    ("Lipid Profile", ["lipid profile", "cholesterol", "triglycerides", "hdl", "ldl", "vldl"]),
-    ("HbA1c (Diabetes / Glycated Hb)", ["hba1c", "glycated hemoglobin", "blood glucose", "fasting glucose", "post prandial", "sugar fasting"]),
-    ("Thyroid Profile (T3, T4, TSH)", ["thyroid", "tsh", "total t3", "total t4", "free t3", "free t4"]),
-    ("Urine Examination", ["urine routine", "urine examination", "pus cells", "epithelial cells"]),
-    ("Vitamin Profile", ["vitamin d", "vitamin b12", "25-hydroxy"]),
-    ("Radiology / Scan", ["x-ray", "mri", "ct scan", "ultrasound", "usg", "radiology"]),
-    ("Cardiology", ["ecg", "ekg", "2d echo", "echocardiography", "cardiology"])
-]
-
-FINANCIAL_ENTITIES = [
-    ("HDFC Bank", ["hdfc", "hdfc bank"]),
-    ("SBI (State Bank of India)", ["sbi", "state bank of india"]),
-    ("ICICI Bank", ["icici", "icici bank"]),
-    ("Axis Bank", ["axis", "axis bank"]),
-    ("Kotak Mahindra Bank", ["kotak", "kotak mahindra"]),
-    ("Punjab National Bank (PNB)", ["pnb", "punjab national bank"]),
-    ("Bank of Baroda", ["bank of baroda", "bob"]),
-    ("Canara Bank", ["canara bank"])
-]
-
-COMMERCIAL_AND_RETAIL = [
-    ("Amazon", ["amazon", "amazon.in"]),
-    ("Flipkart", ["flipkart", "flipkart internet"]),
-    ("Reliance Digital", ["reliance digital", "reliancedigital"]),
-    ("Croma", ["croma", "infiniti retail"]),
-    ("Apple", ["apple", "apple india"]),
-    ("Samsung", ["samsung"]),
-    ("LG", ["lg electronics", "lg"]),
-    ("Dell", ["dell"]),
-    ("HP", ["hp india", "hewlett packard"])
-]
 
 def extract_raw_text(file_path_or_bytes, filename="document.pdf", max_pages=40) -> str:
     """Safely extracts plain text from PDF bytes or files via pypdfium2."""
@@ -152,10 +100,9 @@ def extract_identifiers(text: str) -> dict:
     return ids
 
 def build_document_metadata(file_path_or_bytes, filename="", category="", proposed_name="", specifics_raw="", extra_metadata=None) -> dict:
-    """Builds a rich, queryable metadata structure for a document."""
+    """Builds a rich, queryable metadata structure for a document based strictly on API entities and document properties."""
     text = extract_raw_text(file_path_or_bytes, filename)
     combined = f"{text} {filename} {category} {proposed_name} {specifics_raw}"
-    norm_combined = re.sub(r'[\s._\-]', '', combined.lower())
 
     discovered_keywords = set()
     discovered_labs = []
@@ -163,53 +110,7 @@ def build_document_metadata(file_path_or_bytes, filename="", category="", propos
     discovered_banks = []
     discovered_vendors = []
 
-    # 1. Match Labs & Diagnostic Clinics
-    for label, kws in LABS_AND_CLINICS:
-        for kw in kws:
-            kw_norm = re.sub(r'[\s._\-]', '', kw.lower())
-            if kw.lower() in combined.lower() or kw_norm in norm_combined:
-                discovered_labs.append(label)
-                discovered_keywords.add(label)
-                discovered_keywords.add(kw.title())
-                break
-
-    # 2. Match Medical Tests
-    for label, kws in MEDICAL_TESTS:
-        for kw in kws:
-            kw_norm = re.sub(r'[\s._\-]', '', kw.lower())
-            # For short acronyms like lft, cbc, kft, rft, use word boundary or normalized check
-            if len(kw) <= 4:
-                matched = bool(re.search(r'\b' + re.escape(kw) + r'\b', combined, re.IGNORECASE))
-            else:
-                matched = (kw.lower() in combined.lower() or kw_norm in norm_combined)
-            if matched:
-                discovered_tests.append(label)
-                discovered_keywords.add(label)
-                if len(kw) <= 5:
-                    discovered_keywords.add(kw.upper())
-                else:
-                    discovered_keywords.add(kw.title())
-                break
-
-    # 3. Match Banks
-    for label, kws in FINANCIAL_ENTITIES:
-        for kw in kws:
-            kw_norm = re.sub(r'[\s._\-]', '', kw.lower())
-            if kw.lower() in combined.lower() or kw_norm in norm_combined:
-                discovered_banks.append(label)
-                discovered_keywords.add(label)
-                break
-
-    # 4. Match Vendors
-    for label, kws in COMMERCIAL_AND_RETAIL:
-        for kw in kws:
-            kw_norm = re.sub(r'[\s._\-]', '', kw.lower())
-            if kw.lower() in combined.lower() or kw_norm in norm_combined:
-                discovered_vendors.append(label)
-                discovered_keywords.add(label)
-                break
-
-    # 5. Extract Dates & Identifiers
+    # 1. Extract Dates & Identifiers directly from document content
     dates = extract_dates(combined)
     identifiers = extract_identifiers(combined)
     for d in dates:
@@ -219,8 +120,10 @@ def build_document_metadata(file_path_or_bytes, filename="", category="", propos
 
     if category:
         discovered_keywords.add(category)
+    if proposed_name:
+        discovered_keywords.add(proposed_name)
 
-    # 6. Merge Extra Structured Metadata from Backend (Gemini / Groq)
+    # 2. Merge Structured Metadata from Backend (Gemini / Groq) - Zero Static Lists
     extra_entities = {}
     if isinstance(extra_metadata, dict):
         for k, v in extra_metadata.items():
@@ -228,13 +131,18 @@ def build_document_metadata(file_path_or_bytes, filename="", category="", propos
                 clean_v = str(v).strip()
                 extra_entities[k] = clean_v
                 discovered_keywords.add(clean_v)
-                if k in ('lab_name', 'hospital_name') and clean_v not in discovered_labs:
+                k_lower = k.lower()
+                if ('lab' in k_lower or 'hospital' in k_lower or 'clinic' in k_lower) and clean_v not in discovered_labs:
                     discovered_labs.append(clean_v)
-                if k == 'test_name' and clean_v not in discovered_tests:
+                elif ('test' in k_lower or 'diagnostic' in k_lower) and clean_v not in discovered_tests:
                     discovered_tests.append(clean_v)
-                if k == 'issued_date' and clean_v not in dates:
+                elif ('bank' in k_lower or 'financial' in k_lower) and clean_v not in discovered_banks:
+                    discovered_banks.append(clean_v)
+                elif ('vendor' in k_lower or 'company' in k_lower or 'merchant' in k_lower or 'issuer' in k_lower) and clean_v not in discovered_vendors:
+                    discovered_vendors.append(clean_v)
+                if k_lower == 'issued_date' and clean_v not in dates:
                     dates.append(clean_v)
-                if k == 'identifier' and clean_v not in identifiers.values():
+                if k_lower in ('identifier', 'id_number', 'pan_number', 'gst_number') and clean_v not in identifiers.values():
                     identifiers[k] = clean_v
 
     # Build search index
@@ -352,8 +260,8 @@ def get_search_suggestions(records: list, query: str = "", max_suggestions: int 
 
     q = (query or '').strip().lower()
     if not q:
-        # Return popular/common metadata tags
-        return all_terms[:max_suggestions]
+        # Zero suggestions when search query is empty; suggestions only work while user types in the search field
+        return []
 
     q_norm = re.sub(r'[\s._\-]', '', q)
     scored = []

@@ -49,7 +49,7 @@ if LOCAL_CONFIG_PATH.exists():
         pass
 
 DEFAULT_BACKEND_URL = os.environ.get("SMARTDOC_BACKEND_URL") or _config.get(
-    "backend_url", "https://smartdocmanager-api.csharma2212.workers.dev"
+    "backend_url", "https://smartdoc-classifier.csharma2212.workers.dev"
 )
 
 # Load desktop client ID: env var takes precedence, followed by embedded config

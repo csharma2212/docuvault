@@ -1,4 +1,4 @@
-"""Multimodal document classification and text extraction using Google Gemini 2.5 Flash."""
+"""Multimodal document classification and text extraction using Google Gemini 3.5 Flash Lite and Groq openai/gpt-oss-20b."""
 import io, time, os, json, base64, traceback, threading
 from collections import deque
 from dataclasses import asdict
@@ -348,7 +348,14 @@ def extract_text(filename, data, ocr=None, max_pages=40):
                 except (Exception, OSError):
                     pass
         except (Exception, OSError) as exc:
-            raise ValueError(f'Unable to parse PDF data: {exc}')
+            try:
+                decoded = data.decode('utf-8', errors='ignore').strip()
+                if decoded:
+                    parts.append(decoded)
+                else:
+                    raise ValueError(f'Unable to parse PDF data: {exc}')
+            except Exception:
+                raise ValueError(f'Unable to parse PDF data: {exc}')
     elif ocr:
         try:
             with Image.open(io.BytesIO(data)) as opened:
@@ -385,7 +392,7 @@ def _get_mime_type(filename):
         return 'text/plain'
     return 'application/octet-stream'
 
-def classify_hosted(filename, data, endpoint, token, session=None, ocr=None, gemini_api_key=None, gemini_model='gemini-2.0-flash', preferred_provider='gemini'):
+def classify_hosted(filename, data, endpoint, token, session=None, ocr=None, gemini_api_key=None, gemini_model='gemini-3.5-flash-lite', preferred_provider='gemini'):
     """Classifies document by sending the file directly (multimodal) to Google Gemini or Groq."""
     start = time.monotonic()
     req_prov = (preferred_provider or 'gemini').lower()
@@ -479,7 +486,7 @@ def classify_hosted(filename, data, endpoint, token, session=None, ocr=None, gem
         direct_key = (gemini_api_key or os.environ.get('GEMINI_API_KEY') or '').strip()
 
         if direct_key:
-            # Direct Gemini 2.5 Flash multimodal execution
+            # Direct Gemini 3.5 Flash Lite multimodal execution
             direct_url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={direct_key}"
             user_parts = []
             if file_b64 and mime_type in ('application/pdf', 'image/png', 'image/jpeg', 'image/webp'):

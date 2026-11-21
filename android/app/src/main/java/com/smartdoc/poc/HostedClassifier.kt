@@ -42,15 +42,40 @@ object HostedClassifier {
 
     suspend fun classifyPages(name: String, pages: List<ByteArray>, endpoint: String, token: String, preferredProvider: String = "gemini"): Classifier.Result {
         val extracted = extractText(pages)
-        return classifyText(name, extracted, endpoint, token, preferredProvider)
+        return classifyDocument(name, "", "", extracted, endpoint, token, preferredProvider)
     }
 
-    suspend fun classifyText(name: String, extracted: String, endpoint: String, token: String, preferredProvider: String = "gemini"): Classifier.Result {
+    suspend fun classifyText(name: String, extracted: String, endpoint: String, token: String, preferredProvider: String = "gemini"): Classifier.Result =
+        classifyDocument(name, "", "", extracted, endpoint, token, preferredProvider)
+
+    suspend fun classifyDocument(
+        name: String,
+        fileData: String,
+        mimeType: String,
+        text: String,
+        endpoint: String,
+        token: String,
+        preferredProvider: String = "gemini"
+    ): Classifier.Result {
         val reqJson = JSONObject()
             .put("filename", name)
             .put("provider", preferredProvider)
-            .put("text", extracted)
-        val payloadStr = reqJson.toString(2)
+            .put("text", text)
+        if (fileData.isNotBlank()) {
+            reqJson.put("file_data", fileData)
+            reqJson.put("mime_type", mimeType)
+        }
+
+        // Sanitized display payload for promptSent (avoids storing & rendering megabytes of raw base64)
+        val displayReqJson = JSONObject()
+            .put("filename", name)
+            .put("provider", preferredProvider)
+            .put("text", if (text.length > 2500) text.take(2500) + "... [truncated]" else text)
+        if (fileData.isNotBlank()) {
+            displayReqJson.put("file_data", "<base64 encoded document: ${fileData.length} chars, mime: $mimeType>")
+            displayReqJson.put("mime_type", mimeType)
+        }
+        val displayPayloadStr = displayReqJson.toString(2)
 
         if (!endpoint.startsWith("https://") || token.isBlank()) {
             val errPayload = JSONObject()
@@ -65,13 +90,13 @@ object HostedClassifier {
                 .toString(2)
             return Classifier.Result(name, specifics = "HTTPS backend and token required", status = "UNAUTHORIZED", promptSent = errPayload, rawResponse = errResp)
         }
-        if (extracted.isBlank()) {
+        if (text.isBlank() && fileData.isBlank()) {
             val emptyResp = JSONObject()
                 .put("status", "UNCATEGORIZABLE")
                 .put("specifics", "No readable text found in document")
                 .put("action", "Cloud AI request omitted to conserve daily quota")
                 .toString(2)
-            return Classifier.Result(name, specifics = "No readable text found", status = "UNCATEGORIZABLE", promptSent = payloadStr, rawResponse = emptyResp)
+            return Classifier.Result(name, specifics = "No readable text found", status = "UNCATEGORIZABLE", promptSent = displayPayloadStr, rawResponse = emptyResp)
         }
         var connection: HttpURLConnection? = null
         return try {
@@ -120,7 +145,7 @@ object HostedClassifier {
                     name,
                     specifics = specifics,
                     status = if (connection.responseCode == 429) "QUOTA_EXHAUSTED" else if (connection.responseCode == 401) "UNAUTHORIZED" else "API_ERROR",
-                    promptSent = payloadStr,
+                    promptSent = displayPayloadStr,
                     rawResponse = if (formattedErr.isNotBlank()) formattedErr else "HTTP ${connection.responseCode}"
                 )
             } else {
@@ -141,11 +166,11 @@ object HostedClassifier {
                 val metaStr = metaObj?.toString() ?: ""
 
                 if (rawCategory.isBlank()) {
-                    Classifier.Result(name, specifics = "Invalid classification response: empty category", status = "INVALID_RESPONSE", promptSent = payloadStr, rawResponse = formattedResp, metadata = metaStr)
+                    Classifier.Result(name, specifics = "Invalid classification response: empty category", status = "INVALID_RESPONSE", promptSent = displayPayloadStr, rawResponse = formattedResp, metadata = metaStr)
                 } else {
                     val category = Classifier.normalizeCategory(rawCategory)
                     if (suggested.isBlank() || suggested.length > 40) {
-                        suggested = Classifier.generateCompliantProposedName(category, docType, issuedDate, name, extracted)
+                        suggested = Classifier.generateCompliantProposedName(category, docType, issuedDate, name, text)
                     }
                     Classifier.Result(
                         name,
@@ -153,7 +178,7 @@ object HostedClassifier {
                         specifics,
                         if (category == Classifier.FALLBACK) "UNCATEGORIZABLE" else "OK",
                         suggested,
-                        promptSent = payloadStr,
+                        promptSent = displayPayloadStr,
                         rawResponse = formattedResp,
                         metadata = metaStr
                     )
@@ -165,7 +190,7 @@ object HostedClassifier {
                 .put("message", e.message ?: "Unknown network exception")
                 .put("exception_class", e.javaClass.simpleName)
                 .toString(2)
-            Classifier.Result(name, specifics = "OCR or hosted service unavailable: ${e.message}", status = "PROCESSING_ERROR", promptSent = payloadStr, rawResponse = errJson)
+            Classifier.Result(name, specifics = "OCR or hosted service unavailable: ${e.message}", status = "PROCESSING_ERROR", promptSent = displayPayloadStr, rawResponse = errJson)
         } finally {
             connection?.disconnect()
         }

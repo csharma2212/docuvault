@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.media.MediaScannerConnection
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Settings
@@ -351,12 +352,18 @@ private fun scanDeviceStorage(context: Context): List<Doc> {
     fun shouldSkip(fileOrDir: File): Boolean {
         val name = fileOrDir.name
         if (name.startsWith(".")) return true
-        if (name.equals("Android", ignoreCase = true)) return true
         if (name.equals(".trash", ignoreCase = true)) return true
         if (name.equals(".thumbnails", ignoreCase = true)) return true
         if (name.equals(".nomedia", ignoreCase = true)) return true
-        if (fileOrDir.isDirectory && (name.equals("Duplicates", ignoreCase = true) || name.equals("SmartDocsTransferd", ignoreCase = true)) && fileOrDir.parentFile?.name?.equals("Download", ignoreCase = true) == true) {
-            return true
+        if (fileOrDir.isDirectory) {
+            if (name.equals("Duplicates", ignoreCase = true) || name.equals("SmartDocsTransferd", ignoreCase = true)) {
+                return true
+            }
+            val path = fileOrDir.absolutePath.replace('\\', '/')
+            if (path.endsWith("/Android/data") || path.contains("/Android/data/") ||
+                path.endsWith("/Android/obb") || path.contains("/Android/obb/")) {
+                return true
+            }
         }
         return false
     }
@@ -404,7 +411,75 @@ private fun scanDeviceStorage(context: Context): List<Doc> {
         }
     }
 
+    val mediaDocs = discoverMediaDocuments(context)
+    for (doc in mediaDocs) {
+        val pathKey = try {
+            val u = Uri.parse(doc.uri)
+            if (u.scheme == "file") u.path ?: doc.name else doc.name + "_" + doc.size
+        } catch (_: Exception) { doc.name + "_" + doc.size }
+        if (seenPaths.add(pathKey)) {
+            results.add(doc)
+        }
+    }
+
     return results
+}
+
+private fun discoverMediaDocuments(context: Context): List<Doc> {
+    val found = mutableListOf<Doc>()
+    val projection = arrayOf(
+        MediaStore.Files.FileColumns._ID,
+        MediaStore.Files.FileColumns.DISPLAY_NAME,
+        MediaStore.Files.FileColumns.SIZE,
+        MediaStore.Files.FileColumns.DATE_MODIFIED,
+        MediaStore.Files.FileColumns.DATA
+    )
+    val docExts = setOf("pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "txt")
+    try {
+        val uri = MediaStore.Files.getContentUri("external")
+        context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+            val idIndex = cursor.getColumnIndex(MediaStore.Files.FileColumns._ID)
+            val nameIndex = cursor.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val sizeIndex = cursor.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+            val dateIndex = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
+            val dataIndex = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+            while (cursor.moveToNext()) {
+                val name = if (nameIndex >= 0) cursor.getString(nameIndex) else null
+                val path = if (dataIndex >= 0) cursor.getString(dataIndex) else null
+                val effectiveName = name ?: path?.substringAfterLast('/') ?: continue
+                if (effectiveName.startsWith(".")) continue
+                val ext = effectiveName.substringAfterLast('.', "").lowercase()
+                if (ext !in docExts) continue
+                
+                if (path != null) {
+                    val pNorm = path.replace('\\', '/')
+                    if (pNorm.contains("/Duplicates/", ignoreCase = true) || pNorm.contains("/SmartDocsTransferd/", ignoreCase = true)) {
+                        continue
+                    }
+                }
+                
+                val size = if (sizeIndex >= 0) cursor.getLong(sizeIndex) else 0L
+                val dateMod = if (dateIndex >= 0) cursor.getLong(dateIndex) * 1000L else System.currentTimeMillis()
+                
+                val itemUri = if (path != null && File(path).exists()) {
+                    Uri.fromFile(File(path)).toString()
+                } else if (idIndex >= 0) {
+                    android.content.ContentUris.withAppendedId(uri, cursor.getLong(idIndex)).toString()
+                } else continue
+
+                found.add(
+                    Doc(
+                        uri = itemUri,
+                        name = effectiveName,
+                        type = getDocTypeFromExt(ext),
+                        modified = dateMod,
+                        size = size
+                    )
+                )
+            }
+        }
+    } catch (_: Exception) {}
+    return found
 }
 
 private fun discoverMediaImages(context: Context): List<Doc> {
@@ -510,12 +585,18 @@ private fun scanFolderRecursively(dir: File): List<Doc> {
     fun shouldSkip(fileOrDir: File): Boolean {
         val name = fileOrDir.name
         if (name.startsWith(".")) return true
-        if (name.equals("Android", ignoreCase = true)) return true
         if (name.equals(".trash", ignoreCase = true)) return true
         if (name.equals(".thumbnails", ignoreCase = true)) return true
         if (name.equals(".nomedia", ignoreCase = true)) return true
-        if (fileOrDir.isDirectory && (name.equals("Duplicates", ignoreCase = true) || name.equals("SmartDocsTransferd", ignoreCase = true)) && fileOrDir.parentFile?.name?.equals("Download", ignoreCase = true) == true) {
-            return true
+        if (fileOrDir.isDirectory) {
+            if (name.equals("Duplicates", ignoreCase = true) || name.equals("SmartDocsTransferd", ignoreCase = true)) {
+                return true
+            }
+            val path = fileOrDir.absolutePath.replace('\\', '/')
+            if (path.endsWith("/Android/data") || path.contains("/Android/data/") ||
+                path.endsWith("/Android/obb") || path.contains("/Android/obb/")) {
+                return true
+            }
         }
         return false
     }
@@ -570,7 +651,14 @@ private fun scanDocumentFileRecursively(
             val name = f.name ?: continue
             if (name.startsWith(".")) continue
             if (f.isDirectory) {
-                if (!name.equals("Android", ignoreCase = true) && !name.equals(".trash", ignoreCase = true) && !name.equals(".nomedia", ignoreCase = true)) {
+                val isSkip = name.equals("data", ignoreCase = true) ||
+                    name.equals("obb", ignoreCase = true) ||
+                    name.equals("Duplicates", ignoreCase = true) ||
+                    name.equals("SmartDocsTransferd", ignoreCase = true) ||
+                    name.equals(".trash", ignoreCase = true) ||
+                    name.equals(".thumbnails", ignoreCase = true) ||
+                    name.equals(".nomedia", ignoreCase = true)
+                if (!isSkip) {
                     scanDocumentFileRecursively(f, results, seenUris, depth + 1)
                 }
             } else if (f.isFile) {
@@ -1104,12 +1192,28 @@ private suspend fun performDeleteDocuments(context: Context, docsToDelete: List<
 }
 
 private fun merge(old: List<Doc>, found: List<Doc>, retain: Boolean): List<Doc> {
-    if (!retain) return found
-    val previous = old.associateBy { it.uri }
-    return found.map { f ->
-        val p = previous[f.uri]
-        if (p != null && p.size == f.size && p.modified == f.modified) p else f
+    val previousByUri = old.associateBy { it.uri }
+    val previousByDigest = old.filter { it.digest.isNotBlank() }.associateBy { it.digest }
+
+    val mergedFound = found.map { f ->
+        val p = previousByUri[f.uri] ?: (if (f.digest.isNotBlank()) previousByDigest[f.digest] else null)
+        if (p != null && (p.digest == f.digest || (p.size == f.size && p.modified == f.modified))) {
+            // Unchanged file from earlier scan: retain existing classification/status so it does not reprocess
+            p.copy(uri = f.uri, name = f.name, modified = f.modified, size = f.size)
+        } else {
+            f
+        }
     }
+
+    val foundUris = mergedFound.map { it.uri }.toSet()
+    val foundDigests = mergedFound.map { it.digest }.filter { it.isNotBlank() }.toSet()
+
+    // Retain earlier scanned files that still exist and aren't in this scan
+    val remainingOld = old.filter { o ->
+        o.uri !in foundUris && (o.digest.isBlank() || o.digest !in foundDigests)
+    }
+
+    return remainingOld + mergedFound
 }
 
 private fun sha256(context: Context, uri: Uri): String {
@@ -1206,41 +1310,67 @@ private suspend fun autoDeduplicate(context: Context, docs: List<Doc>): List<Doc
 
 private suspend fun moveDuplicatesToDuplicatesFolder(
     context: Context,
-    duplicateDocs: List<Doc>
+    duplicateDocs: List<Doc>,
+    preferredParentDir: File? = null
 ): Map<String, Doc> = withContext(Dispatchers.IO) {
     if (duplicateDocs.isEmpty()) return@withContext emptyMap()
-    val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        ?: File(Environment.getExternalStorageDirectory(), "Download")
-    val duplicatesDir = File(downloadsDir, "Duplicates")
-    if (!duplicatesDir.exists()) {
-        try { duplicatesDir.mkdirs() } catch (_: Exception) {}
-    }
-    if (!duplicatesDir.exists() || !duplicatesDir.canWrite()) {
-        Log.e("SmartDoc", "Cannot access or create Duplicates directory: ${duplicatesDir.absolutePath}")
-        return@withContext emptyMap()
-    }
-
     val updatedDocsMap = mutableMapOf<String, Doc>()
-    val existingNamesInDest = (duplicatesDir.list() ?: emptyArray()).toMutableSet()
 
     for (doc in duplicateDocs) {
         try {
             val srcUri = Uri.parse(doc.uri)
             val srcPath = if (srcUri.scheme == "file") srcUri.path ?: "" else srcUri.path ?: ""
+            val srcFile = if (srcPath.isNotBlank()) File(srcPath) else null
+
+            // Determine appropriate Duplicates directory
+            val parentDir = when {
+                preferredParentDir != null && preferredParentDir.exists() && preferredParentDir.canWrite() -> preferredParentDir
+                srcFile != null && srcFile.parentFile != null && srcFile.parentFile!!.exists() && srcFile.parentFile!!.canWrite() -> srcFile.parentFile!!
+                else -> {
+                    val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (dl != null && (dl.exists() || dl.mkdirs())) dl else Environment.getExternalStorageDirectory()
+                }
+            }
+            val duplicatesDir = File(parentDir, "Duplicates")
+            if (!duplicatesDir.exists()) {
+                try { duplicatesDir.mkdirs() } catch (_: Exception) {}
+            }
+            if (!duplicatesDir.exists() || !duplicatesDir.canWrite()) {
+                Log.e("SmartDoc", "Cannot access or create Duplicates directory: ${duplicatesDir.absolutePath}")
+                continue
+            }
+
+            // CRITICAL: Create .nomedia so MediaStore completely excludes Duplicates folder
+            // and default file managers will NEVER show its files in Documents, Downloads, or Recent
+            val nomedia = File(duplicatesDir, ".nomedia")
+            if (!nomedia.exists()) {
+                try {
+                    nomedia.createNewFile()
+                    MediaScannerConnection.scanFile(context, arrayOf(nomedia.absolutePath), null, null)
+                } catch (_: Exception) {}
+            }
+
             // Skip if already in duplicates directory
-            if (srcPath.startsWith(duplicatesDir.absolutePath)) {
+            if (srcFile != null && srcFile.absolutePath.startsWith(duplicatesDir.absolutePath)) {
                 continue
             }
 
             val origName = doc.name.ifBlank { "duplicate_file" }
-            var targetName = origName
-            var idx = 1
-            val base = origName.substringBeforeLast('.', origName)
+            var base = origName.substringBeforeLast('.', origName)
+            if (base.startsWith(".")) {
+                base = base.substring(1)
+            }
             val ext = origName.substringAfterLast('.', "")
             val extDot = if (ext.isNotBlank()) ".$ext" else ""
 
+            val existingNamesInDest = (duplicatesDir.list() ?: emptyArray()).toMutableSet()
+
+            // Prefix file with '.' (e.g. .filename.pdf) so it is marked hidden in Unix/Android
+            // and hidden by default in any file manager
+            var targetName = ".$base$extDot"
+            var idx = 1
             while (existingNamesInDest.contains(targetName) || File(duplicatesDir, targetName).exists()) {
-                targetName = "${base}_$idx$extDot"
+                targetName = ".${base}_$idx$extDot"
                 idx++
             }
             existingNamesInDest.add(targetName)
@@ -1279,6 +1409,18 @@ private suspend fun moveDuplicatesToDuplicatesFolder(
                 if (f.exists()) f.delete()
             }
 
+            // Clean up original file from MediaStore so default file manager doesn't retain ghost records
+            try {
+                if (srcPath.isNotBlank()) {
+                    context.contentResolver.delete(
+                        MediaStore.Files.getContentUri("external"),
+                        "${MediaStore.MediaColumns.DATA}=?",
+                        arrayOf(srcPath)
+                    )
+                    MediaScannerConnection.scanFile(context, arrayOf(srcPath), null, null)
+                }
+            } catch (_: Exception) {}
+
             val updatedDoc = doc.copy(
                 uri = Uri.fromFile(targetFile).toString(),
                 name = targetFile.name,
@@ -1287,7 +1429,7 @@ private suspend fun moveDuplicatesToDuplicatesFolder(
                 size = targetFile.length()
             )
             updatedDocsMap[doc.uri] = updatedDoc
-            Log.i("SmartDoc", "Moved physical duplicate ${doc.name} to ${targetFile.absolutePath}")
+            Log.i("SmartDoc", "Moved physical duplicate ${doc.name} to hidden duplicate file ${targetFile.absolutePath}")
         } catch (e: Exception) {
             Log.e("SmartDoc", "Failed to move duplicate ${doc.name}: ${e.message}")
         }
@@ -1831,7 +1973,7 @@ fun LibraryScreen() {
     var showRescanOptionsDialog by remember { mutableStateOf(false) }
     var scanJob by remember { mutableStateOf<Job?>(null) }
 
-    fun startFolderScan(uri: Uri, retainExisting: Boolean = false) {
+    fun startFolderScan(uri: Uri, retainExisting: Boolean = true) {
         scanJob?.cancel()
         scanJob = scope.launch {
             isScanning = true
@@ -1847,10 +1989,6 @@ fun LibraryScreen() {
                 } catch (_: Exception) {}
             }
             val folderName = getFolderNameFromUri(context, uri)
-            val prevFolderUri = libPrefs.getString("scanned_folder_uri", "") ?: ""
-            val isSameFolder = prevFolderUri == uri.toString()
-            val hasPendingDocs = items.any { it.status != "True" && it.status != "Error" && it.status != "Skipped" && it.status != "Duplicate" }
-            val effectiveRetain = if (isSameFolder && hasPendingDocs) true else retainExisting
             selectedScanFolderName = folderName
             libPrefs.edit()
                 .putString("scanned_folder_name", folderName)
@@ -1866,7 +2004,7 @@ fun LibraryScreen() {
             if (found.isEmpty()) {
                 Toast.makeText(context, "No documents found in $folderName", Toast.LENGTH_LONG).show()
             }
-            // Fast pre-pass: compute binary hashes and move any duplicates to Download/Duplicates/ upfront
+            // Fast pre-pass: compute binary hashes and move any duplicates to Duplicates/ upfront
             val withHashes = withContext(Dispatchers.IO) {
                 found.map { doc ->
                     val h = try { sha256(context, Uri.parse(doc.uri)) } catch (_: Exception) { "" }
@@ -1881,22 +2019,18 @@ fun LibraryScreen() {
                 }
             } else emptyMap()
             val finalFound = deduplicatedInitial.map { movedInitialMap[it.uri] ?: it }
-            refresh(merge(items, finalFound, effectiveRetain))
+            refresh(merge(items, finalFound, true))
             isScanning = false
         }
     }
 
-    fun startFullDeviceScan(retainExisting: Boolean = false) {
+    fun startFullDeviceScan(retainExisting: Boolean = true) {
         scanJob?.cancel()
         scanJob = scope.launch {
             isScanning = true
             hasNotifiedCompletion = false
             selectedUris = emptySet()
             activeProcessingFile = ""
-            val prevScope = libPrefs.getString("scanned_folder_name", "") ?: ""
-            val isSameScope = prevScope == "Entire Device"
-            val hasPendingDocs = items.any { it.status != "True" && it.status != "Error" && it.status != "Skipped" && it.status != "Duplicate" }
-            val effectiveRetain = if (isSameScope && hasPendingDocs) true else retainExisting
             selectedScanFolderName = "Entire Device"
             libPrefs.edit()
                 .putString("scanned_folder_name", "Entire Device")
@@ -1909,7 +2043,7 @@ fun LibraryScreen() {
                 scanDeviceStorage(context)
             }
             Log.i("SmartDoc", "Scan complete: found ${found.size} files")
-            // Fast pre-pass: compute binary hashes and move any duplicates to Download/Duplicates/ upfront
+            // Fast pre-pass: compute binary hashes and move any duplicates to Duplicates/ upfront
             val withHashes = withContext(Dispatchers.IO) {
                 found.map { doc ->
                     val h = try { sha256(context, Uri.parse(doc.uri)) } catch (_: Exception) { "" }
@@ -1924,21 +2058,21 @@ fun LibraryScreen() {
                 }
             } else emptyMap()
             val finalFound = deduplicatedInitial.map { movedInitialMap[it.uri] ?: it }
-            refresh(merge(items, finalFound, effectiveRetain))
+            refresh(merge(items, finalFound, true))
             isScanning = false
         }
     }
 
-    fun triggerRescan(retainExisting: Boolean) {
+    fun triggerRescan(retainExisting: Boolean = true) {
         val savedFolderUriStr = libPrefs.getString("scanned_folder_uri", "") ?: ""
         if (savedFolderUriStr.isNotBlank() && selectedScanFolderName != "Entire Device") {
             try {
-                startFolderScan(Uri.parse(savedFolderUriStr), retainExisting = retainExisting)
+                startFolderScan(Uri.parse(savedFolderUriStr), retainExisting = true)
             } catch (_: Exception) {
-                startFullDeviceScan(retainExisting = retainExisting)
+                startFullDeviceScan(retainExisting = true)
             }
         } else {
-            startFullDeviceScan(retainExisting = retainExisting)
+            startFullDeviceScan(retainExisting = true)
         }
     }
 
@@ -1946,9 +2080,7 @@ fun LibraryScreen() {
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            val prevUri = libPrefs.getString("scanned_folder_uri", "") ?: ""
-            val isDifferent = prevUri.isNotBlank() && prevUri != uri.toString()
-            startFolderScan(uri, retainExisting = !isDifferent)
+            startFolderScan(uri, retainExisting = true)
         } else {
             // User cancelled folder selection: fall back to complete phone scan as per default behavior
             Toast.makeText(context, "Folder selection cancelled. Starting entire device scan...", Toast.LENGTH_SHORT).show()
@@ -2067,11 +2199,15 @@ fun LibraryScreen() {
         }
     }
 
-    // Scan Initiation: Prompt user to choose folder (or cancel to scan entire device)
+    var hasAutoSyncedDeviceOnLaunch by remember { mutableStateOf(false) }
+
+    // Automatic Device Inventory Sync on Launch:
+    // Discovers ALL documents across device storage and merges them into app memory,
+    // permanently retaining earlier classified files without re-running cloud AI on unchanged files.
     LaunchedEffect(signedIn, hasPermission) {
-        if (signedIn && hasPermission && !isScanning && items.isEmpty() && !hasPromptedInitialFolderScan) {
-            hasPromptedInitialFolderScan = true
-            showScanFolderPromptDialog = true
+        if (signedIn && hasPermission && !isScanning && !hasAutoSyncedDeviceOnLaunch) {
+            hasAutoSyncedDeviceOnLaunch = true
+            startFullDeviceScan(retainExisting = true)
         }
     }
 
@@ -2189,7 +2325,7 @@ fun LibraryScreen() {
                     // STEP 3: Drop files which do not contain valid textual content (< 5 alphanumeric chars)
                     val cleanText = extractedText.replace(Regex("""[^a-zA-Z0-9]"""), "")
                     if (cleanText.length < 5) {
-                        Log.i("SmartDoc", "Pre-backend check: ${pending.name} contains no valid textual content (${cleanText.length} chars). Dropping cloud request...")
+                        Log.i("SmartDoc", "Pre-backend check: ${pending.name} contains no valid textual content (${cleanText.length} chars). Removing file from list...")
                         val dropPayload = JSONObject()
                             .put("filename", pending.name)
                             .put("provider", selectedAiProvider)
@@ -2197,17 +2333,17 @@ fun LibraryScreen() {
                             .put("reason", "Document contains no readable alphanumeric text (< 5 chars)")
                             .toString(2)
                         val dropResp = JSONObject()
-                            .put("status", "UNCATEGORIZABLE")
-                            .put("action", "Cloud request dropped to conserve AI quota")
+                            .put("status", "NO_TEXT")
+                            .put("action", "File removed from list because no readable text exists")
                             .put("category", "Other Document")
                             .put("note", "File has no readable text")
                             .toString(2)
                         val noTextRes = Classifier.Result(
                             name = pending.name,
                             category = Classifier.FALLBACK,
-                            specifics = "No readable text found (dropped from cloud requests)",
-                            status = "UNCATEGORIZABLE",
-                            suggestedName = Classifier.generateCompliantProposedName("Other Document", "Document", null, pending.name, extractedText),
+                            specifics = "No readable text found (removed from list)",
+                            status = "NO_TEXT",
+                            suggestedName = "N/A",
                             promptSent = dropPayload,
                             rawResponse = dropResp
                         )
@@ -2320,7 +2456,43 @@ fun LibraryScreen() {
                                 quotaDisplayStr = RateLimiter.formatQuotaDisplay(context, selectedAiProvider)
                             }
 
-                            val cloudRes = HostedClassifier.classifyText(pending.name, extractedText, backend, token, preferredProvider = selectedAiProvider)
+                            val fileBytes = try {
+                                openStream(context, pUri).use { it.readBytes() }
+                            } catch (_: Exception) { ByteArray(0) }
+                            val isMultimodalDoc = pending.name.endsWith(".pdf", ignoreCase = true) ||
+                                pending.name.endsWith(".png", ignoreCase = true) ||
+                                pending.name.endsWith(".jpg", ignoreCase = true) ||
+                                pending.name.endsWith(".jpeg", ignoreCase = true) ||
+                                pending.name.endsWith(".webp", ignoreCase = true)
+                            val mimeType = when {
+                                pending.name.endsWith(".pdf", ignoreCase = true) -> "application/pdf"
+                                pending.name.endsWith(".png", ignoreCase = true) -> "image/png"
+                                pending.name.endsWith(".jpg", ignoreCase = true) || pending.name.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
+                                pending.name.endsWith(".webp", ignoreCase = true) -> "image/webp"
+                                pending.name.endsWith(".docx", ignoreCase = true) -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                pending.name.endsWith(".xlsx", ignoreCase = true) -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                pending.name.endsWith(".pptx", ignoreCase = true) -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                                pending.name.endsWith(".doc", ignoreCase = true) -> "application/msword"
+                                pending.name.endsWith(".xls", ignoreCase = true) -> "application/vnd.ms-excel"
+                                pending.name.endsWith(".ppt", ignoreCase = true) -> "application/vnd.ms-powerpoint"
+                                pending.name.endsWith(".txt", ignoreCase = true) -> "text/plain"
+                                else -> "application/octet-stream"
+                            }
+                            val fileDataB64 = if (isMultimodalDoc && fileBytes.isNotEmpty()) {
+                                android.util.Base64.encodeToString(fileBytes, android.util.Base64.NO_WRAP)
+                            } else {
+                                ""
+                            }
+
+                            val cloudRes = HostedClassifier.classifyDocument(
+                                pending.name,
+                                fileData = fileDataB64,
+                                mimeType = mimeType,
+                                text = extractedText,
+                                endpoint = backend,
+                                token = token,
+                                preferredProvider = selectedAiProvider
+                            )
                             val elapsedMs = System.currentTimeMillis() - reqStartTime
                             RateLimiter.applyPostRequestDelay(selectedAiProvider, elapsedMs)
 
@@ -2417,57 +2589,62 @@ fun LibraryScreen() {
                 }
             }
 
-            val updated = items.map { item ->
-                if (item.uri == pending.uri) {
-                    if (stepData.isDuplicate && stepData.relocatedDoc != null) {
-                        stepData.relocatedDoc
-                    } else if (stepData.isDuplicate) {
-                        item.copy(
-                            status = "Duplicate",
-                            category = stepData.result.category,
-                            proposed = "N/A",
-                            promptSent = stepData.result.promptSent,
-                            responseReceived = stepData.result.rawResponse.ifBlank { stepData.result.specifics },
-                            extractedText = stepData.extractedText,
-                            dimensions = stepData.dimensions,
-                            digest = stepData.hash.ifBlank { item.digest },
-                            metadata = stepData.result.metadata
-                        )
-                    } else if (stepData.result.status == "OK" || stepData.result.status == "UNCATEGORIZABLE") {
-                        val proposal = if (stepData.result.status == "UNCATEGORIZABLE") {
-                            safeName(stepData.result.suggestedName.ifBlank { Classifier.generateCompliantProposedName("Other Document", "Document", null, item.name, stepData.extractedText) }, item.name)
+            val updated = if (stepData.result.status == "NO_TEXT") {
+                // Documents without textual content are dropped from the list
+                items.filter { it.uri != pending.uri }
+            } else {
+                items.map { item ->
+                    if (item.uri == pending.uri) {
+                        if (stepData.isDuplicate && stepData.relocatedDoc != null) {
+                            stepData.relocatedDoc
+                        } else if (stepData.isDuplicate) {
+                            item.copy(
+                                status = "Duplicate",
+                                category = stepData.result.category,
+                                proposed = "N/A",
+                                promptSent = stepData.result.promptSent,
+                                responseReceived = stepData.result.rawResponse.ifBlank { stepData.result.specifics },
+                                extractedText = stepData.extractedText,
+                                dimensions = stepData.dimensions,
+                                digest = stepData.hash.ifBlank { item.digest },
+                                metadata = stepData.result.metadata
+                            )
+                        } else if (stepData.result.status == "OK" || stepData.result.status == "UNCATEGORIZABLE") {
+                            val proposal = if (stepData.result.status == "UNCATEGORIZABLE") {
+                                safeName(stepData.result.suggestedName.ifBlank { Classifier.generateCompliantProposedName("Other Document", "Document", null, item.name, stepData.extractedText) }, item.name)
+                            } else {
+                                safeName(stepData.result.suggestedName.ifBlank { Classifier.generateCompliantProposedName(stepData.result.category, null, null, item.name, stepData.extractedText) }, item.name)
+                            }
+                            item.copy(
+                                status = "True",
+                                category = stepData.result.category,
+                                proposed = proposal,
+                                promptSent = stepData.result.promptSent,
+                                responseReceived = stepData.result.rawResponse.ifBlank { stepData.result.specifics },
+                                extractedText = stepData.extractedText,
+                                dimensions = stepData.dimensions,
+                                digest = stepData.hash.ifBlank { item.digest },
+                                metadata = stepData.result.metadata
+                            )
                         } else {
-                            safeName(stepData.result.suggestedName.ifBlank { Classifier.generateCompliantProposedName(stepData.result.category, null, null, item.name, stepData.extractedText) }, item.name)
+                            val isQuota = stepData.result.status == "QUOTA_EXHAUSTED"
+                            val isAuth = stepData.result.status == "AUTH_REQUIRED" || stepData.result.status == "UNAUTHORIZED"
+                            val fallbackProposal = safeName(Classifier.generateCompliantProposedName("Other Document", "Document", null, item.name, stepData.extractedText), item.name)
+                            item.copy(
+                                status = if (isQuota || isAuth) "False" else "Error",
+                                category = if (isQuota || isAuth) "Pending Analysis" else "Unclassified",
+                                proposed = if (isQuota || isAuth) fallbackProposal else item.name,
+                                promptSent = stepData.result.promptSent,
+                                responseReceived = stepData.result.rawResponse.ifBlank { stepData.result.specifics },
+                                extractedText = stepData.extractedText,
+                                dimensions = stepData.dimensions,
+                                digest = stepData.hash.ifBlank { item.digest },
+                                metadata = stepData.result.metadata
+                            )
                         }
-                        item.copy(
-                            status = "True",
-                            category = stepData.result.category,
-                            proposed = proposal,
-                            promptSent = stepData.result.promptSent,
-                            responseReceived = stepData.result.rawResponse.ifBlank { stepData.result.specifics },
-                            extractedText = stepData.extractedText,
-                            dimensions = stepData.dimensions,
-                            digest = stepData.hash.ifBlank { item.digest },
-                            metadata = stepData.result.metadata
-                        )
                     } else {
-                        val isQuota = stepData.result.status == "QUOTA_EXHAUSTED"
-                        val isAuth = stepData.result.status == "AUTH_REQUIRED" || stepData.result.status == "UNAUTHORIZED"
-                        val fallbackProposal = safeName(Classifier.generateCompliantProposedName("Other Document", "Document", null, item.name, stepData.extractedText), item.name)
-                        item.copy(
-                            status = if (isQuota || isAuth) "False" else "Error",
-                            category = if (isQuota || isAuth) "Pending Analysis" else "Unclassified",
-                            proposed = if (isQuota || isAuth) fallbackProposal else item.name,
-                            promptSent = stepData.result.promptSent,
-                            responseReceived = stepData.result.rawResponse.ifBlank { stepData.result.specifics },
-                            extractedText = stepData.extractedText,
-                            dimensions = stepData.dimensions,
-                            digest = stepData.hash.ifBlank { item.digest },
-                            metadata = stepData.result.metadata
-                        )
+                        item
                     }
-                } else {
-                    item
                 }
             }
             refresh(updated)
@@ -3033,50 +3210,23 @@ fun LibraryScreen() {
             )
         }
 
-        var showAllUncategorized by remember { mutableStateOf(false) }
-        var showNoTextDocs by remember { mutableStateOf(false) }
-
-        fun isNoTextDoc(d: Doc): Boolean {
-            val clean = d.extractedText.replace(Regex("""[^a-zA-Z0-9]"""), "")
-            if (d.status == "True" || d.status == "OK" || d.status == "Error" || d.status == "UNCATEGORIZABLE") {
-                if (clean.length < 5) return true
-                if (d.responseReceived.contains("No readable text", ignoreCase = true)) return true
-            }
-            return false
-        }
+        var showAllUncategorized by remember { mutableStateOf(true) }
 
         val hasCategorized = items.any { isCategorizedDoc(it) }
         val uncategorizedCount = items.count { !isCategorizedDoc(it) && it.status != "Duplicate" }
-        val noTextCount = items.count { isNoTextDoc(it) && it.status != "Duplicate" }
 
-        val shown = remember(items, allProcessed, typeFilter, searchQuery, dateFilterMode, showAllUncategorized, showNoTextDocs) {
-            val seenShownHashes = mutableSetOf<String>()
-            val seenShownTexts = mutableSetOf<String>()
-            val seenShownProposals = mutableSetOf<String>()
+        val shown = remember(items, typeFilter, searchQuery, dateFilterMode, showAllUncategorized) {
+            val seenShownUris = mutableSetOf<String>()
 
             items.filter { d ->
+                // Physical duplicates moved to Duplicates/ are excluded from active cards
                 if (d.status == "Duplicate") return@filter false
-                // Files with no textual contents are hidden by default
-                if (!showNoTextDocs && isNoTextDoc(d)) return@filter false
 
-                // If there are categorized documents and user hasn't toggled showAll, hide uncategorized
-                // If there are NO categorized documents at all, show all non-duplicates so cards are never invisible
-                if (allProcessed && hasCategorized && !showAllUncategorized && !isCategorizedDoc(d)) return@filter false
+                // Deduplicate by URI so identical document entry isn't repeated
+                if (!seenShownUris.add(d.uri)) return@filter false
 
-                // Real-time content & binary duplicate filtering
-                if (d.digest.isNotBlank() && d.digest != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") {
-                    if (!seenShownHashes.add(d.digest)) return@filter false
-                }
-                if (d.extractedText.isNotBlank()) {
-                    val normText = d.extractedText.lowercase().replace(Regex("""[^a-z0-9]"""), "")
-                    if (normText.length >= 40) {
-                        if (!seenShownTexts.add(normText.take(600))) return@filter false
-                    }
-                }
-                if (d.proposed.isNotBlank() && d.proposed != "N/A" && d.proposed != d.name && (d.status == "True" || d.status == "OK")) {
-                    val propKey = "${d.category.lowercase()}::${d.proposed.lowercase()}"
-                    if (!seenShownProposals.add(propKey)) return@filter false
-                }
+                // If user explicitly toggled Categorized Only, filter out uncategorized
+                if (!showAllUncategorized && !isCategorizedDoc(d)) return@filter false
 
                 val matchesType = when (typeFilter) {
                     "PDF" -> d.type == "PDF"
@@ -3540,8 +3690,8 @@ fun LibraryScreen() {
                     }
                 }
 
-                // Search field: displayed once all files are processed
-                if (allProcessed) {
+                // Search field: accessible whenever documents exist
+                if (items.isNotEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -3633,204 +3783,90 @@ fun LibraryScreen() {
 
             HorizontalDivider()
 
-            if (!allProcessed) {
-                if (items.isEmpty() && !isScanning) {
-                    // Empty state when folder has no documents
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text("📂", fontSize = 42.sp)
-                            Text(
-                                "No Supported Documents Found",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                "No supported document or image files (PDF, Word, Excel, PowerPoint, Text, Image) were found in '$selectedScanFolderName'.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Button(onClick = { showScanFolderPromptDialog = true }) {
-                                    Text("📁 Choose Another Folder")
-                                }
-                                OutlinedButton(onClick = { startFullDeviceScan() }) {
-                                    Text("📱 Scan Entire Phone")
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // In-progress scanning status bar with prominent Change Folder button
+            val isBusy = isScanning || !allProcessed || items.any { it.status == "False" || it.status == "Processing" || it.name == activeProcessingFile }
+            if (isBusy) {
+                // In-progress scanning status bar with prominent Change Folder button
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        val activeAiLabel = if (selectedAiProvider.lowercase() == "groq") "Groq" else "Gemini"
+                        val processedCount = items.count { it.status != "False" && it.status != "Processing" }
+                        val statusText = if (isScanning) {
+                            "⏳ Scanning: $selectedScanFolderName..."
+                        } else {
+                            "⚡ Processing: $processedCount/${items.size} ($activeAiLabel)"
+                        }
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showScanFolderPromptDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text("📁 Change Folder", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                )
+                HorizontalDivider()
+            }
+
+            if (items.isEmpty() && !isScanning) {
+                // Empty state when folder has no documents
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("📂", fontSize = 42.sp)
+                        Text(
+                            "No Supported Documents Found",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "No supported document or image files (PDF, Word, Excel, PowerPoint, Text, Image) were found in '$selectedScanFolderName'.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(8.dp))
                         Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            val activeAiLabel = if (selectedAiProvider.lowercase() == "groq") "Groq" else "Gemini"
-                            Text(
-                                text = if (isScanning) "⏳ Scanning: $selectedScanFolderName..." else "⚡ Processing: $selectedScanFolderName ($activeAiLabel)",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { showScanFolderPromptDialog = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.height(28.dp)
-                        ) {
-                            Text("📁 Change Folder", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    // SCANNING IN PROGRESS: Fixed Table Header & Row progress
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isPickerMode) {
-                            Box(
-                                modifier = Modifier.width(32.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Checkbox(
-                                    checked = shown.isNotEmpty() && shown.all { selectedUris.contains(it.uri) },
-                                    onCheckedChange = { checkAll ->
-                                        selectedUris = if (checkAll) shown.map { it.uri }.toSet() else emptySet()
-                                    },
-                                    modifier = Modifier.size(24.dp)
-                                )
+                            Button(onClick = { showScanFolderPromptDialog = true }) {
+                                Text("📁 Choose Another Folder")
                             }
-                        }
-                        Text("File", Modifier.weight(3.2f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        Text("Type", Modifier.weight(1.1f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        Text("Status", Modifier.weight(1.8f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        Text("Virtual Name", Modifier.weight(3.2f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    }
-
-                    HorizontalDivider()
-
-                    // SCROLLABLE LIST OF SCANNING ITEMS
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(start = 12.dp, top = 2.dp, end = 12.dp, bottom = 80.dp)
-                    ) {
-                        items(
-                            items = shown,
-                            key = { it.uri }
-                        ) { d ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 2.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (isPickerMode) {
-                                        Box(
-                                            modifier = Modifier.width(32.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Checkbox(
-                                                checked = selectedUris.contains(d.uri),
-                                                onCheckedChange = { isChecked ->
-                                                    selectedUris = if (isChecked) selectedUris + d.uri else selectedUris - d.uri
-                                                },
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                    }
-                                    val rowDisplayName = d.custom.ifBlank { if (d.status == "True" && d.proposed.isNotBlank() && d.proposed != "N/A") d.proposed else d.name }
-                                    Column(Modifier.weight(3.2f)) {
-                                        Text(
-                                            rowDisplayName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (rowDisplayName != d.name) {
-                                            Text(
-                                                "Orig: ${d.name}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontSize = 9.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                    val typeText = when (d.type) {
-                                        "Word" -> "DOC"
-                                        "Excel" -> "XLS"
-                                        "PowerPoint" -> "PPT"
-                                        "Text" -> "TXT"
-                                        "Image", "IMG" -> "IMG"
-                                        else -> "PDF"
-                                    }
-                                    Text(typeText, Modifier.weight(1.1f), style = MaterialTheme.typography.bodySmall)
-                                    Box(Modifier.weight(1.8f)) {
-                                        when (d.status) {
-                                            "True" -> Text("✅ Done", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                                            "Error" -> Text("⚠️ Error", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                                            "Skipped" -> Text("⏭️ Skipped", style = MaterialTheme.typography.bodySmall)
-                                            else -> {
-                                                if (d.name == activeProcessingFile) {
-                                                    LinearProgressIndicator(Modifier.fillMaxWidth(0.85f))
-                                                } else {
-                                                    Text("⏳ Queued", style = MaterialTheme.typography.bodySmall)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        d.custom.ifBlank { d.proposed.ifBlank { "..." } },
-                                        Modifier.weight(3.2f),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                HorizontalDivider()
+                            OutlinedButton(onClick = { startFullDeviceScan() }) {
+                                Text("📱 Scan Entire Phone")
                             }
                         }
                     }
@@ -3895,24 +3931,7 @@ fun LibraryScreen() {
                                 }
                             }
 
-                            if (noTextCount > 0) {
-                                Spacer(Modifier.width(8.dp))
-                                Surface(
-                                    onClick = { showNoTextDocs = !showNoTextDocs },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (showNoTextDocs) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(1.dp, if (showNoTextDocs) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.height(26.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                        Text(
-                                            text = if (showNoTextDocs) "Hide Empty Text ($noTextCount)" else "Empty Text ($noTextCount)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (showNoTextDocs) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
+
                         }
 
                         // Share, Move & Delete Action Buttons
@@ -4026,35 +4045,50 @@ fun LibraryScreen() {
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text("📄", fontSize = 36.sp)
-                                    Text(
-                                        "No Documents Visible in View",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (uncategorizedCount > 0 && !showAllUncategorized) {
+                                    if (isScanning) {
+                                        Text("⏳", fontSize = 36.sp)
                                         Text(
-                                            "$uncategorizedCount documents are uncategorized, pending, or had processing errors.",
+                                            "Scanning for Documents...",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            "Searching '$selectedScanFolderName' for documents. Found files will appear as cards here.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center
                                         )
-                                        Button(onClick = { showAllUncategorized = true }) {
-                                            Text("Show All Documents ($uncategorizedCount)")
-                                        }
                                     } else {
+                                        Text("📄", fontSize = 36.sp)
                                         Text(
-                                            "No documents matched the active filter or search query.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center
+                                            "No Documents Visible in View",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
                                         )
-                                        OutlinedButton(onClick = {
-                                            typeFilter = "ALL"
-                                            searchQuery = ""
-                                            showAllUncategorized = true
-                                        }) {
-                                            Text("Reset Filters")
+                                        if (uncategorizedCount > 0 && !showAllUncategorized) {
+                                            Text(
+                                                "$uncategorizedCount documents are uncategorized, pending, or had processing errors.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Button(onClick = { showAllUncategorized = true }) {
+                                                Text("Show All Documents ($uncategorizedCount)")
+                                            }
+                                        } else {
+                                            Text(
+                                                "No documents matched the active filter or search query.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            OutlinedButton(onClick = {
+                                                typeFilter = "ALL"
+                                                searchQuery = ""
+                                                showAllUncategorized = true
+                                            }) {
+                                                Text("Reset Filters")
+                                            }
                                         }
                                     }
                                 }
@@ -4139,19 +4173,23 @@ fun LibraryScreen() {
                                             }
 
                                             // Status / Category indicator pill (Clickable to toggle expansion)
+                                            val isCurrentProcessing = (d.name == activeProcessingFile)
                                             val statusBg = when {
+                                                isCurrentProcessing -> MaterialTheme.colorScheme.primaryContainer
                                                 d.status == "True" -> MaterialTheme.colorScheme.primaryContainer
                                                 d.status == "Error" -> MaterialTheme.colorScheme.errorContainer
                                                 d.status == "False" -> MaterialTheme.colorScheme.tertiaryContainer
                                                 else -> MaterialTheme.colorScheme.surfaceVariant
                                             }
                                             val statusColor = when {
+                                                isCurrentProcessing -> MaterialTheme.colorScheme.primary
                                                 d.status == "True" -> MaterialTheme.colorScheme.onPrimaryContainer
                                                 d.status == "Error" -> MaterialTheme.colorScheme.onErrorContainer
                                                 d.status == "False" -> MaterialTheme.colorScheme.onTertiaryContainer
                                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                                             }
                                             val statusLabel = when {
+                                                isCurrentProcessing -> "⚡ Processing..."
                                                 d.status == "True" -> d.category.ifBlank { "Categorized" }
                                                 d.status == "Error" -> "⚠️ Error"
                                                 d.status == "False" -> "⏳ Pending"
@@ -4164,16 +4202,27 @@ fun LibraryScreen() {
                                                     expandedDocUri = if (expandedDocUri == d.uri) null else d.uri
                                                 }
                                             ) {
-                                                Text(
-                                                    text = statusLabel,
-                                                    color = statusColor,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 9.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                )
+                                                ) {
+                                                    if (isCurrentProcessing) {
+                                                        LinearProgressIndicator(
+                                                            modifier = Modifier.width(36.dp).height(3.dp),
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = statusLabel,
+                                                        color = statusColor,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 9.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
                                         val effectiveName = d.custom.ifBlank { if (d.proposed.isNotBlank() && d.proposed != "N/A") d.proposed else d.name }
@@ -4276,32 +4325,50 @@ fun LibraryScreen() {
 @Composable
 private fun ExpandedCardPayloadResponseView(d: Doc) {
     val targetProvider = when {
-        d.promptSent.contains("\"provider\": \"groq\"", ignoreCase = true) || d.promptSent.contains("Primary AI: GROQ", ignoreCase = true) -> "Groq"
-        d.promptSent.contains("\"provider\": \"gemini\"", ignoreCase = true) || d.promptSent.contains("Primary AI: GEMINI", ignoreCase = true) -> "Google Gemini"
-        d.responseReceived.contains("Groq", ignoreCase = true) -> "Groq"
-        d.responseReceived.contains("Gemini", ignoreCase = true) -> "Google Gemini"
+        d.promptSent.contains("\"provider\": \"groq\"", ignoreCase = true) || d.promptSent.contains("Primary AI: GROQ", ignoreCase = true) -> "Groq (openai/gpt-oss-20b)"
+        d.promptSent.contains("\"provider\": \"gemini\"", ignoreCase = true) || d.promptSent.contains("Primary AI: GEMINI", ignoreCase = true) -> "Google Gemini 3.5 Flash Lite"
+        d.responseReceived.contains("Groq", ignoreCase = true) -> "Groq (openai/gpt-oss-20b)"
+        d.responseReceived.contains("Gemini", ignoreCase = true) -> "Google Gemini 3.5 Flash Lite"
         else -> "AI Engine"
     }
 
     val formattedPayload = remember(d.promptSent) {
         val trimmed = d.promptSent.trim()
+        if (trimmed.isBlank()) return@remember "No payload recorded."
         try {
-            if (trimmed.startsWith("{")) JSONObject(trimmed).toString(2)
-            else if (trimmed.startsWith("[")) org.json.JSONArray(trimmed).toString(2)
-            else trimmed
+            val sanitized = if (trimmed.contains("\"file_data\":")) {
+                trimmed.replace(Regex("\"file_data\"\\s*:\\s*\"[^\"]+\""), "\"file_data\": \"<base64 document bytes omitted for display>\"")
+            } else trimmed
+
+            val pretty = if (sanitized.startsWith("{")) JSONObject(sanitized).toString(2)
+            else if (sanitized.startsWith("[")) org.json.JSONArray(sanitized).toString(2)
+            else sanitized
+
+            if (pretty.length > 4000) {
+                pretty.take(4000) + "\n\n... [truncated for display, ${pretty.length} total chars]"
+            } else {
+                pretty
+            }
         } catch (_: Exception) {
-            trimmed
+            if (trimmed.length > 4000) trimmed.take(4000) + "\n\n... [truncated]" else trimmed
         }
     }
 
     val formattedResponse = remember(d.responseReceived) {
         val trimmed = d.responseReceived.trim()
+        if (trimmed.isBlank()) return@remember "No response recorded."
         try {
-            if (trimmed.startsWith("{")) JSONObject(trimmed).toString(2)
+            val pretty = if (trimmed.startsWith("{")) JSONObject(trimmed).toString(2)
             else if (trimmed.startsWith("[")) org.json.JSONArray(trimmed).toString(2)
             else trimmed
+
+            if (pretty.length > 4000) {
+                pretty.take(4000) + "\n\n... [truncated for display, ${pretty.length} total chars]"
+            } else {
+                pretty
+            }
         } catch (_: Exception) {
-            trimmed
+            if (trimmed.length > 4000) trimmed.take(4000) + "\n\n... [truncated]" else trimmed
         }
     }
 

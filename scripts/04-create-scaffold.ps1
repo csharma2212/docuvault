@@ -3,21 +3,10 @@ param([string]$Root)
 $Root=Assert-Root $Root
 $dirs=@('docs','shared-spec/test-fixtures','windows/smartdoc','windows/tests','windows/assets','android','evaluation/results','output/android','output/windows','logs','backups')
 foreach($dir in $dirs){New-Item -ItemType Directory -Force -Path (Join-Path $Root $dir)|Out-Null}
-$fullTax = @(
-    'Aadhaar Card','PAN Card','Passport','Voter ID Card','Driving Licence',
-    'Form 16 / TDS Certificate','Form 26AS / Tax Statement','Tax Form (Form 13 / 15G / Lower TDS)',
-    'Income Tax Return','EPF / Provident Fund (Form 13 / UAN)','Rental / Lease Agreement',
-    'Legal / Contract Document','Bank Statement','Credit Card Statement',
-    'Mutual Fund / Investment Statement','Medical Prescription','Medical Diagnostic / Lab Report',
-    'Electricity Bill','Telecom / Internet Bill','Gas / LPG Bill','Vehicle Registration / Insurance',
-    'Salary Slip / Payslip','Educational Document','Other Document','Medical Record',
-    'Government-issued Document','Organization-issued ID Card','Legal Document','Tax Document',
-    'Investment Statement','Bill or Invoice','Payment Receipt','Insurance Document',
-    'Vehicle Document','Employment Document','Property or Rental Document',
-    'Utility or Telecom Document','Travel Document','uncategorizable input'
-)
-$tax = @{categories = $fullTax} | ConvertTo-Json -Depth 3
-Backup-IfChanged (Join-Path $Root 'shared-spec/taxonomy.json') ($tax+"`n") $Root
+$taxFile = Join-Path $Root 'shared-spec/taxonomy.json'
+if (-not (Test-Path -LiteralPath $taxFile -PathType Leaf)) {
+    Write-Warning "shared-spec/taxonomy.json was missing; please run build_taxonomy_modules.py to generate authoritative 519-category taxonomy."
+}
 $appConfig = Join-Path $Root 'shared-spec/app-config.json'
 if (-not (Test-Path -LiteralPath $appConfig -PathType Leaf)) {
     $defaultCfg = @{

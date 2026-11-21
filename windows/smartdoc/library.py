@@ -43,6 +43,18 @@ def scan(conn, root, retain=True):
     target = Path(root).expanduser().resolve()
     assert target.exists(), f'File or folder not found: {root}'
 
+    # Prune stale records whose files no longer exist on disk
+    try:
+        all_paths = [r['path'] for r in conn.execute('SELECT path FROM files').fetchall()]
+        for p_check in all_paths:
+            if not Path(p_check).exists():
+                with conn:
+                    conn.execute('DELETE FROM files WHERE path=?', (p_check,))
+    except Exception:
+        pass
+
+    dup_folder = (target if target.is_dir() else target.parent) / "Duplicates"
+
     if target.is_file():
         if target.suffix.lower() not in SUPPORTED:
             return []
@@ -60,6 +72,10 @@ def scan(conn, root, retain=True):
                         conn.execute('UPDATE files SET seen=1 WHERE path=?', (p,))
                 return rows(conn, target)
             h = digest_file(target)
+            if old and old['digest'] == h and retain:
+                with conn:
+                    conn.execute('UPDATE files SET size=?,mtime_ns=?,seen=1 WHERE path=?', (st.st_size, st.st_mtime_ns, p))
+                return rows(conn, target)
             with conn:
                 if not retain:
                     conn.execute('''INSERT INTO files(path,name,kind,size,mtime_ns,digest,seen) VALUES(?,?,?,?,?,?,1)
@@ -74,12 +90,16 @@ def scan(conn, root, retain=True):
         return rows(conn, target)
 
     prefix = str(target) + __import__('os').sep
+    seen_hashes = {}
     with conn:
         if not retain:
             conn.execute('DELETE FROM files WHERE path=? OR path LIKE ?', (str(target), prefix + '%'))
         conn.execute('UPDATE files SET seen=0 WHERE path=? OR path LIKE ?', (str(target), prefix + '%'))
         for path in sorted(target.rglob('*')):
             if not path.is_file() or path.suffix.lower() not in SUPPORTED:
+                continue
+            # Skip Duplicates folder and SmartDocsTransferd folder
+            if any(part.lower() in ('duplicates', 'smartdocstransferd') for part in path.parts):
                 continue
             try:
                 st = path.stat()
@@ -89,11 +109,32 @@ def scan(conn, root, retain=True):
                 old = conn.execute('SELECT * FROM files WHERE path=?', (p,)).fetchone()
                 if old and old['size'] == st.st_size and old['mtime_ns'] == st.st_mtime_ns:
                     conn.execute('UPDATE files SET seen=1 WHERE path=?', (p,))
+                    seen_hashes[old['digest']] = p
                     continue
                 h = digest_file(path)
-                if old and old['digest'] == h:
+                # If hash unchanged and retain=True, do not reset to pending
+                if old and old['digest'] == h and retain:
                     conn.execute('UPDATE files SET size=?,mtime_ns=?,seen=1 WHERE path=?', (st.st_size, st.st_mtime_ns, p))
+                    seen_hashes[h] = p
                     continue
+
+                # Check for duplicate
+                dup = conn.execute('SELECT path FROM files WHERE digest=? AND path!=? AND is_duplicate=0', (h, p)).fetchone()
+                if dup or h in seen_hashes:
+                    dup_folder.mkdir(parents=True, exist_ok=True)
+                    dest = dup_folder / path.name
+                    idx = 2
+                    while dest.exists() and dest != path:
+                        dest = dup_folder / f"{path.stem}_{idx}{path.suffix}"
+                        idx += 1
+                    path.rename(dest)
+                    conn.execute('''INSERT INTO files(path,name,kind,size,mtime_ns,digest,seen,is_duplicate,is_hidden,status)
+                        VALUES(?,?,?,?,?,?,1,1,1,'done')
+                        ON CONFLICT(path) DO UPDATE SET is_duplicate=1,is_hidden=1,seen=1''',
+                        (str(dest), dest.name, doc_kind(dest.suffix), dest.stat().st_size, dest.stat().st_mtime_ns, h))
+                    continue
+
+                seen_hashes[h] = p
                 conn.execute('''INSERT INTO files(path,name,kind,size,mtime_ns,digest,seen) VALUES(?,?,?,?,?,?,1)
                     ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,size=excluded.size,mtime_ns=excluded.mtime_ns,digest=excluded.digest,seen=1,status='pending',category='',proposed='',override='',specifics='',provider='' ''',
                     (p, path.name, doc_kind(path.suffix), st.st_size, st.st_mtime_ns, h))
@@ -102,11 +143,24 @@ def scan(conn, root, retain=True):
         conn.execute('DELETE FROM files WHERE seen=0 AND (path=? OR path LIKE ?)', (str(target), prefix + '%'))
     return rows(conn, target)
 
-def rows(conn, root):
-    target = Path(root).expanduser().resolve()
-    if target.is_file():
-        return [dict(r) for r in conn.execute('SELECT * FROM files WHERE path=?', (str(target),))]
-    return [dict(r) for r in conn.execute('SELECT * FROM files WHERE path=? OR path LIKE ? ORDER BY name', (str(target), str(target) + __import__('os').sep + '%'))]
+def rows(conn, root=None):
+    # Verify disk existence and prune missing files
+    try:
+        all_paths = [r['path'] for r in conn.execute('SELECT path FROM files').fetchall()]
+        missing = [p for p in all_paths if not Path(p).exists()]
+        if missing:
+            with conn:
+                for p in missing:
+                    conn.execute('DELETE FROM files WHERE path=?', (p,))
+    except Exception:
+        pass
+
+    if root is not None:
+        target = Path(root).expanduser().resolve()
+        if target.is_file():
+            return [dict(r) for r in conn.execute('SELECT * FROM files WHERE path=?', (str(target),))]
+        return [dict(r) for r in conn.execute('SELECT * FROM files WHERE (path=? OR path LIKE ?) AND is_duplicate=0 ORDER BY name', (str(target), str(target) + __import__('os').sep + '%'))]
+    return [dict(r) for r in conn.execute('SELECT * FROM files WHERE is_duplicate=0 ORDER BY name')]
 
 def update(conn,path,**fields):
     permitted={'status','category','proposed','override','specifics','provider','virtual_name','is_duplicate','is_hidden','metadata'}
@@ -119,10 +173,12 @@ def short_name(s,ext):
     return (stem or 'Document')+ext.lower()
 
 def rename_and_trash(conn,root,confirm_duplicates=False,virtual_only=False):
-    """Rename without overwrites; optionally move exact duplicates to OS recycle bin or handle virtually.
+    """Rename without overwrites; optionally move exact duplicates to Duplicates folder or handle virtually.
     If virtual_only=True, original files on disk are completely untouched, updating only metadata.
     """
     records=rows(conn,root);changed=[];trashed=[];seen={}
+    target_dir = Path(root).expanduser().resolve()
+    dup_folder = (target_dir if target_dir.is_dir() else target_dir.parent) / "Duplicates"
     for r in records:
         p=Path(r['path'])
         if not p.exists():continue
@@ -134,10 +190,15 @@ def rename_and_trash(conn,root,confirm_duplicates=False,virtual_only=False):
                     with conn:conn.execute('UPDATE files SET is_duplicate=1,is_hidden=1 WHERE path=?',(str(p),))
                     trashed.append(str(p))
                 else:
-                    try:from send2trash import send2trash
-                    except ImportError:raise RuntimeError('Install send2trash to safely recycle duplicates; no files were deleted')
-                    send2trash(str(p));trashed.append(str(p))
-                    with conn:conn.execute('DELETE FROM files WHERE path=?',(str(p),))
+                    dup_folder.mkdir(parents=True, exist_ok=True)
+                    dest = dup_folder / p.name
+                    idx = 2
+                    while dest.exists() and dest != p:
+                        dest = dup_folder / f"{p.stem}_{idx}{p.suffix}"
+                        idx += 1
+                    p.rename(dest)
+                    trashed.append(str(dest))
+                    with conn:conn.execute('UPDATE files SET path=?,is_duplicate=1,is_hidden=1 WHERE path=?',(str(dest),str(p)))
             continue
         seen[r['digest']]=str(p)
         if r['status']!='done':continue

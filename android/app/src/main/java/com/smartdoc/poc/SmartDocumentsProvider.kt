@@ -64,9 +64,9 @@ class SmartDocumentsProvider : DocumentsProvider() {
             val ctx = context ?: return result
             val docs = restoreLibraryDocs(ctx)
             val doc = docs.firstOrNull { it.uri == documentId }
-            if (doc != null) {
+            if (doc != null && isCategorizedDoc(doc)) {
                 val displayName = getEffectiveExportName(doc)
-                val mime = if (doc.type.equals("PDF", ignoreCase = true)) "application/pdf" else "image/jpeg"
+                val mime = getMimeTypeForDoc(displayName, doc.type)
                 row.add(DocumentsContract.Document.COLUMN_DOCUMENT_ID, doc.uri)
                 row.add(DocumentsContract.Document.COLUMN_DISPLAY_NAME, displayName)
                 row.add(DocumentsContract.Document.COLUMN_MIME_TYPE, mime)
@@ -90,7 +90,7 @@ class SmartDocumentsProvider : DocumentsProvider() {
         for (doc in docs) {
             val row = result.newRow()
             val displayName = getEffectiveExportName(doc)
-            val mime = if (doc.type.equals("PDF", ignoreCase = true)) "application/pdf" else "image/jpeg"
+            val mime = getMimeTypeForDoc(displayName, doc.type)
             row.add(DocumentsContract.Document.COLUMN_DOCUMENT_ID, doc.uri)
             row.add(DocumentsContract.Document.COLUMN_DISPLAY_NAME, displayName)
             row.add(DocumentsContract.Document.COLUMN_MIME_TYPE, mime)

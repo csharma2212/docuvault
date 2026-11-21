@@ -28,7 +28,7 @@ INDIAN_CATEGORIES = {tuple(ALL_519_CATEGORIES)!r}
 ALL_CATEGORIES = CATEGORIES + tuple(c for c in INDIAN_CATEGORIES if c not in CATEGORIES)
 FALLBACK = CATEGORIES[-1]
 MAX_BYTES = 20 * 1024 * 1024
-SUPPORTED = ('.pdf','.png','.jpg','.jpeg','.webp')
+SUPPORTED = ('.pdf', '.png', '.jpg', '.jpeg', '.webp', '.docx', '.xlsx', '.doc', '.xls', '.pptx', '.ppt', '.txt')
 
 @dataclass
 class Result:

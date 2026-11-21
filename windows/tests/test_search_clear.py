@@ -5,8 +5,10 @@ from streamlit.testing.v1 import AppTest
 
 app_path = str(Path(__file__).resolve().parents[1] / "app.py")
 
-def test_search_and_clear_button():
-    with tempfile.TemporaryDirectory() as td:
+def test_search_and_clear_button(monkeypatch):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        monkeypatch.setenv('HOME', str(td))
+        monkeypatch.setenv('USERPROFILE', str(td))
         sample_doc = Path(td) / "pathology_report.pdf"
         sample_doc.write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Title (Dr Lal PathLabs Report LFT) >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF")
 
@@ -32,8 +34,10 @@ def test_search_and_clear_button():
         assert len(at.exception) == 0
         assert at.session_state['search_query'] == ''
 
-def test_search_suggestion_pill():
-    with tempfile.TemporaryDirectory() as td:
+def test_search_suggestion_pill(monkeypatch):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        monkeypatch.setenv('HOME', str(td))
+        monkeypatch.setenv('USERPROFILE', str(td))
         sample_doc = Path(td) / "pathology_report.pdf"
         sample_doc.write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Title (Dr Lal PathLabs Report LFT) >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF")
 
@@ -41,7 +45,7 @@ def test_search_suggestion_pill():
         at.session_state['google_login'] = {'token': 'mock_token', 'expires': 9999999999}
         at.session_state['root'] = td
         at.session_state['folder_path_input'] = td
-        at.session_state['search_query'] = ''
+        at.session_state['search_query'] = 'lal'
         at.run(timeout=10)
 
         assert len(at.exception) == 0

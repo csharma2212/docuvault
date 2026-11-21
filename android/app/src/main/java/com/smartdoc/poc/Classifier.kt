@@ -608,63 +608,6 @@ object Classifier {
         }
     }
 
-    fun cleanCategoryPrefix(category: String): String {
-        return when (category) {
-            "Permanent Account Number Card", "PAN Card" -> "PAN_Card"
-            "Voter Identity Card", "Voter ID Card" -> "Voter_ID"
-            "Driving License", "Driving Licence" -> "Driving_License"
-            "Aadhaar Card" -> "Aadhaar_Card"
-            "Passport" -> "Passport"
-            "Form 16" -> "Form_16"
-            "Form 16A" -> "Form_16A"
-            "Form 26AS" -> "Form_26AS"
-            "Employee Salary Slip", "Salary Slip / Payslip" -> "Salary_Slip"
-            "Medical Prescription" -> "Prescription"
-            "Diagnostic Laboratory Report" -> "Medical_Report"
-            "Blood Test Report" -> "Blood_Test_Report"
-            "Pathology Report" -> "Pathology_Report"
-            "Electricity Bill" -> "Electricity_Bill"
-            "Water Bill" -> "Water_Bill"
-            "Piped Gas Bill" -> "Gas_Bill"
-            "Liquefied Petroleum Gas Passbook" -> "LPG_Passbook"
-            "Rent Agreement" -> "Rent_Agreement"
-            "Lease Deed" -> "Lease_Deed"
-            "Savings Account Statement" -> "Savings_Statement"
-            "Current Account Statement" -> "Current_Statement"
-            "Bank Passbook" -> "Bank_Passbook"
-            "Credit Card Statement" -> "Credit_Card_Statement"
-            "Universal Account Number Card" -> "UAN_Card"
-            "PF Transfer Claim Form" -> "PF_Transfer_Claim"
-            "Employees Provident Fund Statement" -> "EPF_Statement"
-            "Vehicle Registration Certificate" -> "Vehicle_RC"
-            "Motor Vehicle Insurance Policy" -> "Motor_Insurance" 
-            "Medical Diagnostic / Lab Report" -> "Medical_Report"
-            "Medical Prescription" -> "Prescription"
-            "Aadhaar Card" -> "Aadhaar_Card"
-            "PAN Card" -> "PAN_Card"
-            "Passport" -> "Passport"
-            "Voter ID Card" -> "Voter_ID"
-            "Driving Licence" -> "Driving_Licence"
-            "Bank Statement" -> "Bank_Statement"
-            "Salary Slip / Payslip" -> "Salary_Slip"
-            "Electricity Bill" -> "Electricity_Bill"
-            "Telecom / Internet Bill" -> "Telecom_Bill"
-            "Gas / LPG Bill" -> "Gas_Bill"
-            "Bill or Invoice" -> "Invoice"
-            "Payment Receipt" -> "Receipt"
-            "Insurance Document" -> "Insurance"
-            "Rental / Lease Agreement" -> "Rental_Agreement"
-            "Form 16 / TDS Certificate" -> "Form_16"
-            "Form 26AS / Tax Statement" -> "Form_26AS"
-            "Tax Form (Form 13 / 15G / Lower TDS)" -> "Tax_Form"
-            "EPF / Provident Fund (Form 13 / UAN)" -> "EPF_Statement"
-            "Vehicle Registration / Insurance" -> "Vehicle_RC"
-            "Credit Card Statement" -> "Credit_Card_Statement"
-            "Other Document" -> "Document"
-            else -> category.replace(" / ", "_").replace(" ", "_").replace("-", "_")
-        }
-    }
-
     fun extractDate(text: String): String {
         val ymd = Regex("""\b(20\d\d)[-/.](0[1-9]|1[0-2])[-/.](0[1-9]|[12]\d|3[01])\b""").find(text)
         if (ymd != null) {

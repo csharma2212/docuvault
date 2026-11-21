@@ -16,7 +16,8 @@ SGPT / ALT: 32 U/L (< 45)
 """
 
 def test_metadata_extraction_and_search():
-    meta = build_document_metadata(sample_text.encode('utf-8'), 'raw_scan_001.pdf', 'Medical Diagnostic / Lab Report', 'Medical_Lab_Report_2024-07-12.pdf')
+    extra = {'lab_name': 'Dr. Lal PathLabs', 'test_name': 'LFT (Liver Function Test)'}
+    meta = build_document_metadata(sample_text.encode('utf-8'), 'raw_scan_001.pdf', 'Medical Diagnostic / Lab Report', 'Medical_Lab_Report_2024-07-12.pdf', extra_metadata=extra)
     assert 'Dr. Lal PathLabs' in meta['labs']
     assert 'LFT (Liver Function Test)' in meta['tests']
     assert any('12/07/2024' in d for d in meta['dates'])
@@ -37,7 +38,11 @@ def test_metadata_extraction_and_search():
     assert matches_query(rec, 'sgot') is True
     assert matches_query(rec, 'hdfc') is False
 
-    # Guessing suggestions
+    # Empty search query returns zero suggestions (only active while user types)
+    assert get_search_suggestions([rec], '') == []
+    assert get_search_suggestions([rec], '   ') == []
+
+    # Guessing suggestions when user types
     sugg_lal = get_search_suggestions([rec], 'lal')
     assert any('Lal' in s for s in sugg_lal)
 
@@ -49,15 +54,18 @@ def test_multi_document_filtering_lalpath_lft():
     doc2_text = "Apollo Diagnostics Patient: Priya Verma Test: CBC (Complete Blood Count) Hemoglobin: 13.5"
     doc3_text = "HDFC Bank Account Statement Account No: 501002348912 Period: 01-Sep-2024 to 30-Sep-2024"
 
-    meta1 = build_document_metadata(doc1_text.encode('utf-8'), 'scan_001.pdf', 'Medical Diagnostic / Lab Report', 'Medical_Lab_Report_2024-07-12.pdf')
-    meta2 = build_document_metadata(doc2_text.encode('utf-8'), 'scan_002.pdf', 'Medical Diagnostic / Lab Report', 'Medical_Lab_Report_2024-08-01.pdf')
-    meta3 = build_document_metadata(doc3_text.encode('utf-8'), 'stmt_003.pdf', 'Bank Statement', 'HDFC_Statement_2024-09.pdf')
+    meta1 = build_document_metadata(doc1_text.encode('utf-8'), 'scan_001.pdf', 'Medical Diagnostic / Lab Report', 'Medical_Lab_Report_2024-07-12.pdf', extra_metadata={'lab_name': 'Dr. Lal PathLabs', 'test_name': 'LFT (Liver Function Test)'})
+    meta2 = build_document_metadata(doc2_text.encode('utf-8'), 'scan_002.pdf', 'Medical Diagnostic / Lab Report', 'Medical_Lab_Report_2024-08-01.pdf', extra_metadata={'lab_name': 'Apollo Diagnostics', 'test_name': 'CBC (Complete Blood Count)'})
+    meta3 = build_document_metadata(doc3_text.encode('utf-8'), 'stmt_003.pdf', 'Bank Statement', 'HDFC_Statement_2024-09.pdf', extra_metadata={'bank_name': 'HDFC Bank'})
 
     r1 = {'path': '/docs/scan_001.pdf', 'name': 'scan_001.pdf', 'virtual_name': 'Medical_Lab_Report_2024-07-12.pdf', 'proposed': 'Medical_Lab_Report_2024-07-12.pdf', 'category': 'Medical Diagnostic / Lab Report', 'metadata': meta1}
     r2 = {'path': '/docs/scan_002.pdf', 'name': 'scan_002.pdf', 'virtual_name': 'Medical_Lab_Report_2024-08-01.pdf', 'proposed': 'Medical_Lab_Report_2024-08-01.pdf', 'category': 'Medical Diagnostic / Lab Report', 'metadata': meta2}
     r3 = {'path': '/docs/stmt_003.pdf', 'name': 'stmt_003.pdf', 'virtual_name': 'HDFC_Statement_2024-09.pdf', 'proposed': 'HDFC_Statement_2024-09.pdf', 'category': 'Bank Statement', 'metadata': meta3}
 
     library = [r1, r2, r3]
+
+    # Empty search query returns zero suggestions
+    assert get_search_suggestions(library, '') == []
 
     # 1. Searching for lalpath: only doc1 matches
     res_lalpath = [r for r in library if matches_query(r, 'lalpath')]

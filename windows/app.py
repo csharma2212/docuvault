@@ -778,7 +778,7 @@ if st.session_state.scan_scope != str(Path(root).resolve()):
     st.session_state.run_queue = True
     st.session_state.quota_exhausted = False
 
-all_records = rows(conn, root)
+all_records = rows(conn)
 
 # Rescan Controls (Preserve vs Overwrite Dialog)
 rescan_col1, rescan_col2 = st.columns([1, 4])
@@ -1164,10 +1164,10 @@ for r in filtered_records:
                 requested_model = 'openai/gpt-oss-20b'
             elif 'gemini' in prompt_str or 'gemini' in cloud_error.lower():
                 requested_prov = 'Google Gemini'
-                requested_model = 'gemini-2.0-flash'
+                requested_model = 'gemini-3.5-flash-lite'
             else:
                 requested_prov = 'Groq' if st.session_state.get('ai_provider') == 'groq' else 'Google Gemini'
-                requested_model = 'openai/gpt-oss-20b' if requested_prov == 'Groq' else 'gemini-2.0-flash'
+                requested_model = 'openai/gpt-oss-20b' if requested_prov == 'Groq' else 'gemini-3.5-flash-lite'
 
             # What provider actually generated the response?
             rec = details.get('data_received', {})
@@ -1412,7 +1412,7 @@ if action_c2.button('🔄 Re-analyze All Documents', type='secondary', use_conta
     st.rerun()
 
 # ==========================================================
-# AUTOMATIC SEQUENTIAL ASYNCHRONOUS GEMINI 2.5 FLASH PROCESSING
+# AUTOMATIC SEQUENTIAL ASYNCHRONOUS GEMINI 3.5 FLASH LITE PROCESSING
 # ==========================================================
 gemini_queue = SequentialGeminiQueue.get_instance()
 currently_processing = gemini_queue.get_current_processing()

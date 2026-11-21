@@ -29,42 +29,6 @@ replacement_indian = f"""val indianCategories = linkedSetOf(
 content, count1 = re.subn(pattern_indian, replacement_indian, content)
 print(f"Substituted indianCategories: {count1}")
 
-# Update cleanCategoryPrefix to include new category names
-clean_prefix_old = r'fun cleanCategoryPrefix\(category: String\): String \{\s*return when \(category\) \{'
-clean_prefix_new = """fun cleanCategoryPrefix(category: String): String {
-        return when (category) {
-            "Permanent Account Number Card", "PAN Card" -> "PAN_Card"
-            "Voter Identity Card", "Voter ID Card" -> "Voter_ID"
-            "Driving License", "Driving Licence" -> "Driving_License"
-            "Aadhaar Card" -> "Aadhaar_Card"
-            "Passport" -> "Passport"
-            "Form 16" -> "Form_16"
-            "Form 16A" -> "Form_16A"
-            "Form 26AS" -> "Form_26AS"
-            "Employee Salary Slip", "Salary Slip / Payslip" -> "Salary_Slip"
-            "Medical Prescription" -> "Prescription"
-            "Diagnostic Laboratory Report" -> "Medical_Report"
-            "Blood Test Report" -> "Blood_Test_Report"
-            "Pathology Report" -> "Pathology_Report"
-            "Electricity Bill" -> "Electricity_Bill"
-            "Water Bill" -> "Water_Bill"
-            "Piped Gas Bill" -> "Gas_Bill"
-            "Liquefied Petroleum Gas Passbook" -> "LPG_Passbook"
-            "Rent Agreement" -> "Rent_Agreement"
-            "Lease Deed" -> "Lease_Deed"
-            "Savings Account Statement" -> "Savings_Statement"
-            "Current Account Statement" -> "Current_Statement"
-            "Bank Passbook" -> "Bank_Passbook"
-            "Credit Card Statement" -> "Credit_Card_Statement"
-            "Universal Account Number Card" -> "UAN_Card"
-            "PF Transfer Claim Form" -> "PF_Transfer_Claim"
-            "Employees Provident Fund Statement" -> "EPF_Statement"
-            "Vehicle Registration Certificate" -> "Vehicle_RC"
-            "Motor Vehicle Insurance Policy" -> "Motor_Insurance" """
-
-content, count2 = re.subn(clean_prefix_old, clean_prefix_new, content)
-print(f"Substituted cleanCategoryPrefix: {count2}")
-
 # Update normalizeCategory
 normalize_old = r'val lower = trimmed\.lowercase\(\)\s*return when \{'
 normalize_new = """val lower = trimmed.lowercase()
