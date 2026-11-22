@@ -74,7 +74,7 @@ export function formatDdMMMyy(rawDate) {
       const mo = parseInt(m[2], 10) - 1;
       const d = parseInt(m[3], 10);
       if (mo >= 0 && mo < 12 && d >= 1 && d <= 31) {
-        return `${String(d).padStart(2, '0')}${MONTH_NAMES[mo]}${String(y).padStart(2, '0')}`;
+        return `[${String(d).padStart(2, '0')},${MONTH_NAMES[mo]},${String(y).padStart(2, '0')}]`;
       }
     }
     // 2. DD-MM-YYYY or DD/MM/YYYY
@@ -85,7 +85,7 @@ export function formatDdMMMyy(rawDate) {
       let y = parseInt(m[3], 10);
       if (y > 1900) y = y % 100;
       if (mo >= 0 && mo < 12 && d >= 1 && d <= 31) {
-        return `${String(d).padStart(2, '0')}${MONTH_NAMES[mo]}${String(y).padStart(2, '0')}`;
+        return `[${String(d).padStart(2, '0')},${MONTH_NAMES[mo]},${String(y).padStart(2, '0')}]`;
       }
     }
     // 3. DD-Mon-YYYY or DD Mon YYYY or DDMonYY
@@ -97,7 +97,7 @@ export function formatDdMMMyy(rawDate) {
       if (y > 1900) y = y % 100;
       const mo = MONTH_LOOKUP[mStr] ?? MONTH_LOOKUP[mStr.slice(0, 3)];
       if (mo !== undefined && d >= 1 && d <= 31) {
-        return `${String(d).padStart(2, '0')}${MONTH_NAMES[mo]}${String(y).padStart(2, '0')}`;
+        return `[${String(d).padStart(2, '0')},${MONTH_NAMES[mo]},${String(y).padStart(2, '0')}]`;
       }
     }
     // 4. Mon DD, YYYY
@@ -109,16 +109,16 @@ export function formatDdMMMyy(rawDate) {
       if (y > 1900) y = y % 100;
       const mo = MONTH_LOOKUP[mStr] ?? MONTH_LOOKUP[mStr.slice(0, 3)];
       if (mo !== undefined && d >= 1 && d <= 31) {
-        return `${String(d).padStart(2, '0')}${MONTH_NAMES[mo]}${String(y).padStart(2, '0')}`;
+        return `[${String(d).padStart(2, '0')},${MONTH_NAMES[mo]},${String(y).padStart(2, '0')}]`;
       }
     }
   }
-  // Fallback to today's date formatted as ddMMMyy
+  // Fallback to today's date formatted as [dd,MMM,yy]
   const now = new Date();
   const d = String(now.getUTCDate()).padStart(2, '0');
   const mo = MONTH_NAMES[now.getUTCMonth()];
   const y = String(now.getUTCFullYear() % 100).padStart(2, '0');
-  return `${d}${mo}${y}`;
+  return `[${d},${mo},${y}]`;
 }
 
 const PHRASE_ABBREVIATIONS = {
@@ -265,9 +265,168 @@ export function abbreviateDocType(docType, maxLen = 24) {
   return result.slice(0, maxLen);
 }
 
-export function generateCompliantFilename(category, docType, issuedDate, originalFilename) {
+export function cleanPascalCase(str, maxLen = 20) {
+  if (!str || typeof str !== 'string') return '';
+  const clean = str.replace(/[_\-.]+/g, ' ').replace(/[^a-zA-Z0-9\s]/g, '');
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '';
+  const res = words.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join('');
+  return res.slice(0, maxLen);
+}
+
+const KNOWN_HOSPITALS = [
+  { patterns: [/max/i], short: 'Max' },
+  { patterns: [/apollo/i, /apolo/i], short: 'Apollo' },
+  { patterns: [/ganga\s*ram/i], short: 'GangaRam' },
+  { patterns: [/jaypee/i], short: 'Jaypee' },
+  { patterns: [/fortis/i], short: 'Fortis' },
+  { patterns: [/medanta/i], short: 'Medanta' },
+  { patterns: [/aiims/i], short: 'AIIMS' },
+  { patterns: [/manipal/i], short: 'Manipal' },
+  { patterns: [/narayana/i], short: 'Narayana' },
+  { patterns: [/columbia\s*asia/i], short: 'ColumbiaAsia' },
+  { patterns: [/artemis/i], short: 'Artemis' },
+  { patterns: [/kims/i], short: 'KIMS' },
+  { patterns: [/care\s*hosp/i], short: 'Care' },
+  { patterns: [/hinduja/i], short: 'Hinduja' },
+  { patterns: [/kokilaben/i], short: 'Kokilaben' },
+];
+
+export function resolveShortHospital(hospitalRaw, text = '') {
+  const combined = `${hospitalRaw || ''} ${text || ''}`;
+  for (const h of KNOWN_HOSPITALS) {
+    if (h.patterns.some(p => p.test(combined))) {
+      return h.short;
+    }
+  }
+  if (hospitalRaw && typeof hospitalRaw === 'string') {
+    const cleaned = cleanPascalCase(hospitalRaw, 12);
+    if (cleaned) return cleaned;
+  }
+  return 'Hospital';
+}
+
+const DOCTOR_CREDENTIALS = new Set(['rx', 'md', 'mbbs', 'ms', 'frcs', 'bams', 'bhms', 'dnb', 'dm', 'mch', 'consultant', 'physician', 'surgeon']);
+const PATIENT_STOPWORDS = new Set(['age', 'aged', 'years', 'yr', 'yrs', 'male', 'female', 'm', 'f', 'is', 'was', 'bed', 'rest', 'admitted', 'opd', 'ipd']);
+
+export function resolveDoctorName(doctorRaw, text = '') {
+  let docStr = doctorRaw;
+  if (!docStr && text) {
+    const m = text.match(/\bDr\.?\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)\b/i);
+    if (m) docStr = m[1];
+  }
+  if (!docStr) return 'DrDoctor';
+
+  const clean = docStr.replace(/[^a-zA-Z0-9\s]/g, '').trim();
+  const tokens = clean.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return 'DrDoctor';
+
+  let mainTokens = tokens;
+  if (tokens[0].toLowerCase() === 'dr' || tokens[0].toLowerCase() === 'doctor') {
+    mainTokens = tokens.slice(1);
+  }
+  if (mainTokens.length === 0) return 'DrDoctor';
+
+  const validTokens = mainTokens.filter(t => !DOCTOR_CREDENTIALS.has(t.toLowerCase()));
+  const targetTokens = validTokens.length > 0 ? validTokens : mainTokens;
+  const lastName = targetTokens[targetTokens.length - 1];
+  const formattedLast = lastName.charAt(0).toUpperCase() + lastName.slice(1).toLowerCase();
+  return `Dr${formattedLast.slice(0, 14)}`;
+}
+
+export function resolvePatientName(patientRaw, text = '') {
+  let pStr = patientRaw;
+  if (!pStr && text) {
+    const m = text.match(/\b(?:Patient|Name|Pt\.?)\s*[:\-]?\s*([A-Za-z]+(?:\s+[A-Za-z]+)?)\b/i);
+    if (m) {
+      const cand = m[1].trim();
+      const candTokens = cand.split(/\s+/).map(t => t.toLowerCase());
+      if (!candTokens.some(t => PATIENT_STOPWORDS.has(t))) {
+        pStr = cand;
+      }
+    }
+  }
+  if (!pStr) return 'Patient';
+  const tokens = pStr.split(/\s+/).filter(t => !PATIENT_STOPWORDS.has(t.toLowerCase()));
+  if (tokens.length === 0) return 'Patient';
+  const pascal = cleanPascalCase(tokens.join(' '), 18);
+  return pascal || 'Patient';
+}
+
+const KNOWN_LABS = [
+  { patterns: [/lal\s*path/i, /dr\s*lal/i], short: 'LalPath' },
+  { patterns: [/\bsrl\b/i, /agilus/i], short: 'SRL' },
+  { patterns: [/metropolis/i], short: 'Metropolis' },
+  { patterns: [/thyrocare/i], short: 'Thyrocare' },
+  { patterns: [/pathkind/i], short: 'Pathkind' },
+  { patterns: [/apollo\s*diag/i, /apollo\s*clinic/i], short: 'ApolloDiag' },
+  { patterns: [/max\s*lab/i], short: 'MaxLab' },
+  { patterns: [/suburban/i], short: 'Suburban' },
+  { patterns: [/vijaya/i], short: 'Vijaya' },
+  { patterns: [/quest\s*diag/i], short: 'Quest' },
+  { patterns: [/healthians/i], short: 'Healthians' },
+  { patterns: [/tata\s*1mg/i, /1mg/i], short: 'Tata1mg' },
+  { patterns: [/redcliffe/i], short: 'Redcliffe' },
+];
+
+export function resolveShortLab(labRaw, text = '') {
+  const combined = `${labRaw || ''} ${text || ''}`;
+  for (const l of KNOWN_LABS) {
+    if (l.patterns.some(p => p.test(combined))) {
+      return l.short;
+    }
+  }
+  if (labRaw && typeof labRaw === 'string') {
+    const cleaned = cleanPascalCase(labRaw, 12);
+    if (cleaned) return cleaned;
+  }
+  return 'Lab';
+}
+
+const KNOWN_TESTS = [
+  { patterns: [/\blft\b/i, /liver\s+function/i, /sgot/i, /sgpt/i, /bilirubin/i], short: 'LFT' },
+  { patterns: [/\bkft\b/i, /\brft\b/i, /kidney\s+function/i, /renal\s+function/i, /creatinine/i], short: 'KFT' },
+  { patterns: [/\bcbc\b/i, /complete\s+blood/i, /hemogram/i, /platelet/i], short: 'CBC' },
+  { patterns: [/\busg\b/i, /ultrasound/i, /ultrasonography/i, /sonography/i], short: 'USG' },
+  { patterns: [/\blipid\b/i, /cholesterol/i, /triglycerides/i], short: 'Lipid' },
+  { patterns: [/\bthyroid\b/i, /\btft\b/i, /\btsh\b/i], short: 'Thyroid' },
+  { patterns: [/\bhba1c\b/i, /glycated/i, /blood\s+sugar/i, /fasting\s+glucose/i], short: 'HbA1c' },
+  { patterns: [/\burine\b/i], short: 'Urine' },
+  { patterns: [/\bmri\b/i], short: 'MRI' },
+  { patterns: [/\bct\b/i, /computed\s+tomography/i], short: 'CT' },
+  { patterns: [/\bx[- ]?ray\b/i], short: 'XRay' },
+  { patterns: [/\becg\b/i, /\bekg\b/i], short: 'ECG' },
+  { patterns: [/\bbiopsy\b/i, /histopath/i], short: 'Biopsy' },
+  { patterns: [/\bvit(?:amin)?\s*d\b/i], short: 'VitD' },
+  { patterns: [/\bvit(?:amin)?\s*b12\b/i], short: 'VitB12' },
+];
+
+export function resolveShortTests(testRaw, text = '', docType = '') {
+  const combined = `${testRaw || ''} ${docType || ''} ${text || ''}`;
+  const matched = [];
+  for (const t of KNOWN_TESTS) {
+    if (t.patterns.some(p => p.test(combined))) {
+      if (!matched.includes(t.short)) {
+        matched.push(t.short);
+        if (matched.length >= 3) break;
+      }
+    }
+  }
+  if (matched.length > 0) {
+    return matched.join('_');
+  }
+  if (testRaw && typeof testRaw === 'string') {
+    const cleaned = cleanPascalCase(testRaw, 16);
+    if (cleaned) return cleaned;
+  }
+  return 'Report';
+}
+
+export function generateCompliantFilename(category, docType, issuedDate, originalFilename, metadata = {}, text = '') {
   const catCode = resolveCategoryCode(category);
-  const dateFormatted = formatDdMMMyy(issuedDate);
+  const meta = (metadata && typeof metadata === 'object') ? metadata : {};
+  const docLower = String(docType || category || '').toLowerCase();
+  const textContent = String(text || '');
 
   let ext = '.pdf';
   if (originalFilename && originalFilename.includes('.')) {
@@ -277,9 +436,127 @@ export function generateCompliantFilename(category, docType, issuedDate, origina
     }
   }
 
-  // Strict 40-character maximum formula:
-  // CAT (3) + _ (1) + DocumentName (max) + _ (1) + Date (7) + ext.length <= 40
-  const maxDocLen = Math.max(4, 40 - 3 - 1 - 1 - 7 - ext.length);
+  // 1. Doctor's Prescription
+  // Special naming: <HOSPITAL NAME IN SHORT>_<Doctor's Name>_<Patient's Name>_[Date on prescription in DDMMMYY format]
+  const isPrescription = docLower.includes('prescription') || docLower.includes('medicalrx');
+  const hasPrescriptionDetails = Boolean(
+    meta.hospital_name || meta.doctor_name || meta.patient_name ||
+    (textContent && (/\bDr\.?\s+[A-Za-z]/i.test(textContent) || /\b(?:hospital|clinic|patient)\b/i.test(textContent)))
+  );
+  if (isPrescription && hasPrescriptionDetails) {
+    const hosp = resolveShortHospital(meta.hospital_name, textContent);
+    const dr = resolveDoctorName(meta.doctor_name, textContent);
+    const pt = resolvePatientName(meta.patient_name, textContent);
+    const dateFormatted = formatDdMMMyy(issuedDate || meta.issued_date || meta.report_date);
+    return `${hosp}_${dr}_${pt}_${dateFormatted}${ext}`;
+  }
+
+  // 2. Lab Reports
+  // Special naming: <LAB_NAME>_<Various tests in short like LFT, KFT, USG, etc>_[Date of report in DDMMMYY format]
+  const isLabReport = docLower.includes('diagnostic') || docLower.includes('lab') || docLower.includes('pathology') || docLower.includes('blood test') || docLower.includes('diaglab') || docLower.includes('bloottest') || docLower.includes('pathrpt');
+  const hasLabDetails = Boolean(
+    meta.lab_name || meta.test_name || meta.tests ||
+    (textContent && KNOWN_TESTS.some(t => t.patterns.some(p => p.test(textContent)))) ||
+    (textContent && KNOWN_LABS.some(l => l.patterns.some(p => p.test(textContent))))
+  );
+  if (isLabReport && hasLabDetails) {
+    const lab = resolveShortLab(meta.lab_name, textContent);
+    const tests = resolveShortTests(meta.test_name || meta.tests, textContent, docType);
+    const dateFormatted = formatDdMMMyy(issuedDate || meta.issued_date || meta.report_date);
+    return `${lab}_${tests}_${dateFormatted}${ext}`;
+  }
+
+  // 3. Indian IDs in ideal format (PAN Card, Passport, Voter ID, Aadhaar, Driving License)
+  // 3a. PAN Card: PAN_<PAN No>_<Person Name>_[DDMMMYY]
+  const isPan = docLower.includes('pan card') || docLower.includes('permanent account number') || docLower === 'pan';
+  if (isPan) {
+    let panNo = meta.pan_number || meta.id_number || '';
+    if (!panNo && textContent) {
+      const m = textContent.match(/\b([A-Z]{5}[0-9]{4}[A-Z])\b/);
+      if (m) panNo = m[1];
+    }
+    const panClean = panNo ? String(panNo).trim().toUpperCase() : '';
+    if (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panClean)) {
+      const personName = cleanPascalCase(meta.full_name || meta.name || meta.cardholder_name, 20) || 'CardHolder';
+      const dateFormatted = formatDdMMMyy(issuedDate || meta.issued_date || meta.date_of_birth);
+      return `PAN_${panClean}_${personName}_${dateFormatted}${ext}`;
+    }
+  }
+
+  // 3b. Passport: PASSPORT_<Passport no>_<Person Name>_[Valid Up To Date in DDMMMYY format]
+  const isPassport = docLower.includes('passport');
+  if (isPassport) {
+    let passportNo = meta.passport_number || meta.id_number || '';
+    if (!passportNo && textContent) {
+      const m = textContent.match(/\b([A-PR-WYa-pr-wy][1-9]\d{6,7})\b/) || textContent.match(/\b([A-Z][0-9]{7})\b/);
+      if (m) passportNo = m[1];
+    }
+    const passClean = passportNo ? String(passportNo).trim().toUpperCase() : '';
+    if (passClean && /^[A-Z0-9]{7,9}$/.test(passClean)) {
+      const personName = cleanPascalCase(meta.full_name || meta.name, 20) || 'Holder';
+      let validUpTo = meta.valid_up_to || meta.expiry_date || meta.valid_until;
+      if (!validUpTo && textContent) {
+        const m = textContent.match(/(?:valid\s*(?:up\s*to|until)?|expiry\s*date|date\s*of\s*expiry)\s*[:\-]?\s*(\d{1,2}[-/.][a-zA-Z0-9]+[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/i);
+        if (m) validUpTo = m[1];
+      }
+      const dateFormatted = formatDdMMMyy(validUpTo || issuedDate || meta.issued_date);
+      return `PASSPORT_${passClean}_${personName}_${dateFormatted}${ext}`;
+    }
+  }
+
+  // 3c. Voter ID: VOTERID_<EPIC No>_<Person Name>_[DDMMMYY]
+  const isVoter = docLower.includes('voter');
+  if (isVoter) {
+    let epicNo = meta.epic_number || meta.voter_id || meta.id_number || '';
+    if (!epicNo && textContent) {
+      const m = textContent.match(/\b([A-Z]{3}[0-9]{7})\b/);
+      if (m) epicNo = m[1];
+    }
+    const epicClean = epicNo ? String(epicNo).trim().toUpperCase() : '';
+    if (epicClean && /^[A-Z]{3}[0-9]{7}$/.test(epicClean)) {
+      const personName = cleanPascalCase(meta.full_name || meta.name, 20) || 'Voter';
+      const dateFormatted = formatDdMMMyy(issuedDate || meta.issued_date);
+      return `VOTERID_${epicClean}_${personName}_${dateFormatted}${ext}`;
+    }
+  }
+
+  // 3d. Aadhaar: AADHAAR_<Aadhaar No>_<Person Name>_[DDMMMYY]
+  const isAadhaar = docLower.includes('aadhaar') || docLower.includes('aadhar');
+  if (isAadhaar) {
+    let aadhNo = meta.aadhaar_number || meta.id_number || '';
+    if (!aadhNo && textContent) {
+      const m = textContent.match(/\b(\d{4}\s?\d{4}\s?\d{4})\b/);
+      if (m) aadhNo = m[1].replace(/\s+/g, '');
+    } else if (aadhNo) {
+      aadhNo = String(aadhNo).replace(/\s+/g, '');
+    }
+    if (aadhNo && (/^\d{12}$/.test(aadhNo) || /^[X\d]{8}\d{4}$/.test(aadhNo))) {
+      const personName = cleanPascalCase(meta.full_name || meta.name, 20) || 'Resident';
+      const dateFormatted = formatDdMMMyy(issuedDate || meta.issued_date);
+      return `AADHAAR_${aadhNo}_${personName}_${dateFormatted}${ext}`;
+    }
+  }
+
+  // 3e. Driving License: DRIVINGLIC_<DL No>_<Person Name>_[DDMMMYY]
+  const isDl = docLower.includes('driving');
+  if (isDl) {
+    let dlNo = meta.dl_number || meta.driving_license_number || meta.id_number || '';
+    if (!dlNo && textContent) {
+      const m = textContent.match(/\b([A-Z]{2}[0-9]{2,3}[0-9]{7,11})\b/);
+      if (m) dlNo = m[1];
+    }
+    const dlClean = dlNo ? String(dlNo).replace(/[\s\-]/g, '').toUpperCase() : '';
+    if (dlClean && dlClean.length >= 9) {
+      const personName = cleanPascalCase(meta.full_name || meta.name, 20) || 'Driver';
+      const dateFormatted = formatDdMMMyy(issuedDate || meta.issued_date);
+      return `DRIVINGLIC_${dlClean}_${personName}_${dateFormatted}${ext}`;
+    }
+  }
+
+  // 4. Standard taxonomy naming convention:
+  // Strict formula: CAT_DocTypeAbbrev_[dd,MMM,yy].ext <= 40 chars
+  const dateFormatted = formatDdMMMyy(issuedDate || meta.issued_date);
+  const maxDocLen = Math.max(4, 40 - 3 - 1 - 1 - dateFormatted.length - ext.length);
   const abbrev = abbreviateDocType(docType || category, maxDocLen);
 
   const filename = `${catCode}_${abbrev}_${dateFormatted}${ext}`;
@@ -317,7 +594,7 @@ Return ONLY a valid JSON object with the following keys:
   * Medical: doctor_name, patient_name, hospital_name, lab_name, test_name, diagnosis, report_date
   * Property: lessor_name, lessee_name, property_address, registration_number, agreement_period
   * Finance: bank_name, account_number, pan_number, ifsc_code, tax_year, amount, transaction_date
-  * Identity: full_name, id_number, date_of_birth, father_name, address
+  * Identity: full_name, id_number, date_of_birth, father_name, address, valid_up_to
   * Work: employee_name, employer_name, designation, salary_amount, uan_number
   * Education: student_name, institution_name, degree_name, roll_number, passing_year
   * Business: company_name, gst_number, cin_number, invoice_number, counterparty_name
@@ -577,7 +854,27 @@ async function authenticate(request, env) {
 
 export async function handle(request, env) {
   const url = new URL(request.url);
-  if (url.pathname === '/health' && request.method === 'GET') return json({ status: 'ok' });
+  if (url.pathname === '/health' && request.method === 'GET') {
+    const authHeader = request.headers.get('authorization') || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const principal = await authenticate(request, env);
+      if (!principal || !principal.id) {
+        return json({
+          status: 'unauthenticated',
+          authenticated: false,
+          error: principal?.reason || 'AUTH_FAILED',
+          message: principal?.message || 'Unauthorized'
+        }, 401);
+      }
+      return json({
+        status: 'ok',
+        authenticated: true,
+        user_id: principal.id,
+        timestamp: Date.now()
+      });
+    }
+    return json({ status: 'ok', authenticated: false });
+  }
   if (url.pathname === '/v1/auth/token' && request.method === 'POST') {
     let payload;
     try {
@@ -682,7 +979,7 @@ export async function handle(request, env) {
       const r = outcome.result;
       const docType = r.document_type || r.document_kind || r.category || 'Document';
       const issuedDate = r.issued_date || (r.metadata && r.metadata.issued_date) || null;
-      const proposed = generateCompliantFilename(r.category, docType, issuedDate, payload.filename);
+      const proposed = generateCompliantFilename(r.category, docType, issuedDate, payload.filename, r.metadata, payload.text);
       const docKind = typeof r.document_kind === 'string' ? r.document_kind : (r.document_type || r.category);
       return json({
         document_kind: docKind,

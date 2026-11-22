@@ -471,6 +471,24 @@ if st.session_state.get('show_groq_quota_popup'):
     gh, gd = st.session_state.pop('show_groq_quota_popup')
     show_groq_quota_dialog(gh, gd)
 
+@st.dialog("AI Service Failure")
+def show_ai_failure_dialog(file_name: str, provider: str, error_desc: str, full_report: str):
+    st.error(f"⚠️ **AI Service Failure:** Classification failed for `{file_name}` using **{provider}**.")
+    st.markdown("Attempted 3 times with retry intervals, but the AI service did not respond successfully. Processing has been stopped.")
+    st.markdown("#### Valid Conclusion:")
+    st.info(error_desc)
+    st.caption("You can copy the error details below:")
+    st.code(full_report, language="text")
+    c1, c2 = st.columns(2)
+    if c1.button("🔄 Retry File", type="primary", use_container_width=True, key="dlg_retry_ai"):
+        gemini_queue.clear_provider_failure_event()
+        st.session_state.run_queue = True
+        st.rerun()
+    if c2.button("Dismiss / Close", type="secondary", use_container_width=True, key="dlg_dismiss_ai"):
+        gemini_queue.clear_provider_failure_event()
+        st.session_state.run_queue = False
+        st.rerun()
+
 conn = connect(None)
 
 def sanitize_error_text(err: str) -> str:
@@ -510,7 +528,7 @@ def parse_legacy_specifics(spec_raw: str):
 # Automatic one-time migration for legacy error records and plain-text specifics in database
 try:
     legacy_err_rows = conn.execute(
-        "SELECT path FROM files WHERE specifics LIKE '%smartdoc-classifier%' OR specifics LIKE '%Data format error%' OR specifics LIKE '%Service not configured%'"
+        "SELECT path FROM files WHERE specifics LIKE '%smartdoc-classifier%' OR specifics LIKE '%smartdocmanager-api%' OR specifics LIKE '%Data format error%' OR specifics LIKE '%Service not configured%'"
     ).fetchall()
     for e_row in legacy_err_rows:
         conn.execute("UPDATE files SET status='pending', specifics='' WHERE path=?", (e_row['path'],))
@@ -1433,6 +1451,24 @@ if quota_ev:
         if not st.session_state.get('groq_acknowledged'):
             show_groq_quota_dialog(q_hour, q_date)
 
+fail_ev = gemini_queue.get_provider_failure_event()
+if fail_ev:
+    f_prov = fail_ev.get('provider', 'AI Provider')
+    f_name = fail_ev.get('file_name', '')
+    f_err = fail_ev.get('error', '')
+    f_raw = fail_ev.get('raw_response', '')
+    f_report = f"""SmartDocManager AI Classification Error Report
+==============================================
+File: {f_name}
+Provider: {f_prov}
+Attempts: 3 attempts executed with retry intervals
+Conclusion: {f_err}
+
+Raw Response / Diagnostic:
+{json.dumps(f_raw, indent=2) if isinstance(f_raw, dict) else str(f_raw)}
+"""
+    show_ai_failure_dialog(f_name, f_prov, f_err, f_report)
+
 if currently_processing:
     st.session_state.processing_file = currently_processing
     time.sleep(0.3)
@@ -1441,7 +1477,7 @@ elif st.session_state.get('processing_file'):
     # Queue completed the active job. Reset state and refresh once so the UI immediately shows '✅ True'
     st.session_state.processing_file = ''
     st.rerun()
-elif pending and not quota_ev and not st.session_state.get('gemini_declined') and not st.session_state.get('groq_acknowledged') and not st.session_state.quota_exhausted:
+elif pending and not quota_ev and not fail_ev and not st.session_state.get('gemini_declined') and not st.session_state.get('groq_acknowledged') and not st.session_state.quota_exhausted:
     failed_paths = gemini_queue.get_failed_paths()
     eligible_pending = [r for r in pending if r['path'] not in failed_paths]
     if not eligible_pending:

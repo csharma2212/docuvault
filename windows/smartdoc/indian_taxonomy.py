@@ -178,7 +178,7 @@ def format_dd_mmm_yy(raw_date: str) -> str:
             mo = int(m.group(2)) - 1
             d = int(m.group(3))
             if 0 <= mo <= 11 and 1 <= d <= 31:
-                return f"{d:02d}{MONTH_NAMES[mo]}{y:02d}"
+                return f"[{d:02d},{MONTH_NAMES[mo]},{y:02d}]"
 
         # 2. DD-MM-YYYY or DD/MM/YY
         m = re.search(r'\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2}|\d{2})\b', s)
@@ -189,7 +189,7 @@ def format_dd_mmm_yy(raw_date: str) -> str:
             if y > 1900:
                 y %= 100
             if 0 <= mo <= 11 and 1 <= d <= 31:
-                return f"{d:02d}{MONTH_NAMES[mo]}{y:02d}"
+                return f"[{d:02d},{MONTH_NAMES[mo]},{y:02d}]"
 
         # 3. DD-Mon-YYYY or DD Mon YYYY or DDMonYY
         m = re.search(r'\b(\d{1,2})[-/\s]*([a-zA-Z]{3,})[-/\s]*(20\d{2}|\d{2})\b', s)
@@ -201,7 +201,7 @@ def format_dd_mmm_yy(raw_date: str) -> str:
                 y %= 100
             mo = MONTH_LOOKUP.get(m_str) or MONTH_LOOKUP.get(m_str[:3])
             if mo is not None and 1 <= d <= 31:
-                return f"{d:02d}{MONTH_NAMES[mo]}{y:02d}"
+                return f"[{d:02d},{MONTH_NAMES[mo]},{y:02d}]"
 
         # 4. Mon DD, YYYY
         m = re.search(r'\b([a-zA-Z]{3,})[-/\s]+(\d{1,2})[-/\s,\'"]+(20\d{2}|\d{2})\b', s)
@@ -213,13 +213,13 @@ def format_dd_mmm_yy(raw_date: str) -> str:
                 y %= 100
             mo = MONTH_LOOKUP.get(m_str) or MONTH_LOOKUP.get(m_str[:3])
             if mo is not None and 1 <= d <= 31:
-                return f"{d:02d}{MONTH_NAMES[mo]}{y:02d}"
+                return f"[{d:02d},{MONTH_NAMES[mo]},{y:02d}]"
 
     now = datetime.now()
     d = now.day
     mo = now.month - 1
     y = now.year % 100
-    return f"{d:02d}{MONTH_NAMES[mo]}{y:02d}"
+    return f"[{d:02d},{MONTH_NAMES[mo]},{y:02d}]"
 
 PHRASE_ABBREVIATIONS = {
     'permanent account number card': 'PANCard',
@@ -357,13 +357,157 @@ def abbreviate_doc_type(doc_type: str, max_len: int = 24) -> str:
     result = "".join(pascal_parts) or 'Document'
     return result[:max_len]
 
-def generate_compliant_proposed_name(category: str, document_type: str = '', issued_date: str = '', original_name: str = '', text: str = '') -> str:
+def clean_pascal_case(s: str, max_len: int = 20) -> str:
+    if not s or not isinstance(s, str):
+        return ""
+    clean = re.sub(r'[_\-.]+', ' ', s)
+    clean = re.sub(r'[^a-zA-Z0-9\s]', '', clean)
+    words = [w for w in clean.split() if w]
+    if not words:
+        return ""
+    res = "".join(w[0].upper() + w[1:].lower() for w in words)
+    return res[:max_len]
+
+KNOWN_HOSPITALS = [
+    ([r'max'], 'Max'),
+    ([r'apollo', r'apolo'], 'Apollo'),
+    ([r'ganga\s*ram'], 'GangaRam'),
+    ([r'jaypee'], 'Jaypee'),
+    ([r'fortis'], 'Fortis'),
+    ([r'medanta'], 'Medanta'),
+    ([r'aiims'], 'AIIMS'),
+    ([r'manipal'], 'Manipal'),
+    ([r'narayana'], 'Narayana'),
+    ([r'columbia\s*asia'], 'ColumbiaAsia'),
+    ([r'artemis'], 'Artemis'),
+    ([r'kims'], 'KIMS'),
+    ([r'care\s*hosp'], 'Care'),
+    ([r'hinduja'], 'Hinduja'),
+    ([r'kokilaben'], 'Kokilaben'),
+]
+
+def resolve_short_hospital(hospital_raw: str = '', text: str = '') -> str:
+    combined = f"{hospital_raw or ''} {text or ''}"
+    for patterns, short in KNOWN_HOSPITALS:
+        if any(re.search(p, combined, re.IGNORECASE) for p in patterns):
+            return short
+    if hospital_raw:
+        cleaned = clean_pascal_case(hospital_raw, 12)
+        if cleaned:
+            return cleaned
+    return "Hospital"
+
+DOCTOR_CREDENTIALS = {'rx', 'md', 'mbbs', 'ms', 'frcs', 'bams', 'bhms', 'dnb', 'dm', 'mch', 'consultant', 'physician', 'surgeon'}
+PATIENT_STOPWORDS = {'age', 'aged', 'years', 'yr', 'yrs', 'male', 'female', 'm', 'f', 'is', 'was', 'bed', 'rest', 'admitted', 'opd', 'ipd'}
+
+def resolve_doctor_name(doctor_raw: str = '', text: str = '') -> str:
+    doc_str = (doctor_raw or '').strip()
+    if not doc_str and text:
+        m = re.search(r'\bDr\.?\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)\b', text, re.IGNORECASE)
+        if m:
+            doc_str = m.group(1)
+    if not doc_str:
+        return "DrDoctor"
+    clean = re.sub(r'[^a-zA-Z0-9\s]', '', doc_str).strip()
+    tokens = [t for t in clean.split() if t]
+    if not tokens:
+        return "DrDoctor"
+    main_tokens = tokens
+    if tokens[0].lower() in ('dr', 'doctor'):
+        main_tokens = tokens[1:]
+    if not main_tokens:
+        return "DrDoctor"
+    valid_tokens = [t for t in main_tokens if t.lower() not in DOCTOR_CREDENTIALS]
+    if not valid_tokens:
+        valid_tokens = main_tokens
+    last_name = valid_tokens[-1]
+    formatted_last = last_name[0].upper() + last_name[1:].lower()
+    return f"Dr{formatted_last[:14]}"
+
+def resolve_patient_name(patient_raw: str = '', text: str = '') -> str:
+    p_str = (patient_raw or '').strip()
+    if not p_str and text:
+        m = re.search(r'\b(?:Patient|Name|Pt\.?)\s*[:\-]?\s*([A-Za-z]+(?:\s+[A-Za-z]+)?)\b', text, re.IGNORECASE)
+        if m:
+            candidate = m.group(1).strip()
+            cand_tokens = [t.lower() for t in candidate.split()]
+            if not any(t in PATIENT_STOPWORDS for t in cand_tokens):
+                p_str = candidate
+    if not p_str:
+        return "Patient"
+    tokens = [t for t in p_str.split() if t.lower() not in PATIENT_STOPWORDS]
+    if not tokens:
+        return "Patient"
+    pascal = clean_pascal_case(" ".join(tokens), 18)
+    return pascal if pascal else "Patient"
+
+KNOWN_LABS = [
+    ([r'lal\s*path', r'dr\s*lal'], 'LalPath'),
+    ([r'\bsrl\b', r'agilus'], 'SRL'),
+    ([r'metropolis'], 'Metropolis'),
+    ([r'thyrocare'], 'Thyrocare'),
+    ([r'pathkind'], 'Pathkind'),
+    ([r'apollo\s*diag', r'apollo\s*clinic'], 'ApolloDiag'),
+    ([r'max\s*lab'], 'MaxLab'),
+    ([r'suburban'], 'Suburban'),
+    ([r'vijaya'], 'Vijaya'),
+    ([r'quest\s*diag'], 'Quest'),
+    ([r'healthians'], 'Healthians'),
+    ([r'tata\s*1mg', r'1mg'], 'Tata1mg'),
+    ([r'redcliffe'], 'Redcliffe'),
+]
+
+def resolve_short_lab(lab_raw: str = '', text: str = '') -> str:
+    combined = f"{lab_raw or ''} {text or ''}"
+    for patterns, short in KNOWN_LABS:
+        if any(re.search(p, combined, re.IGNORECASE) for p in patterns):
+            return short
+    if lab_raw:
+        cleaned = clean_pascal_case(lab_raw, 12)
+        if cleaned:
+            return cleaned
+    return "Lab"
+
+KNOWN_TESTS = [
+    ([r'\blft\b', r'liver\s+function', r'sgot', r'sgpt', r'bilirubin'], 'LFT'),
+    ([r'\bkft\b', r'\brft\b', r'kidney\s+function', r'renal\s+function', r'creatinine'], 'KFT'),
+    ([r'\bcbc\b', r'complete\s+blood', r'hemogram', r'platelet'], 'CBC'),
+    ([r'\busg\b', r'ultrasound', r'ultrasonography', r'sonography'], 'USG'),
+    ([r'\blipid\b', r'cholesterol', r'triglycerides'], 'Lipid'),
+    ([r'\bthyroid\b', r'\btft\b', r'\btsh\b'], 'Thyroid'),
+    ([r'\bhba1c\b', r'glycated', r'blood\s+sugar', r'glucose'], 'HbA1c'),
+    ([r'\burine\b'], 'Urine'),
+    ([r'\bmri\b'], 'MRI'),
+    ([r'\bct\b', r'computed\s+tomography'], 'CT'),
+    ([r'\bx[- ]?ray\b'], 'XRay'),
+    ([r'\becg\b', r'\bekg\b'], 'ECG'),
+    ([r'\bbiopsy\b', r'histopath'], 'Biopsy'),
+    ([r'\bvit(?:amin)?\s*d\b'], 'VitD'),
+    ([r'\bvit(?:amin)?\s*b12\b'], 'VitB12'),
+]
+
+def resolve_short_tests(test_raw: str = '', text: str = '', doc_type: str = '') -> str:
+    combined = f"{test_raw or ''} {doc_type or ''} {text or ''}"
+    matched = []
+    for patterns, short in KNOWN_TESTS:
+        if any(re.search(p, combined, re.IGNORECASE) for p in patterns):
+            if short not in matched:
+                matched.append(short)
+                if len(matched) >= 3:
+                    break
+    if matched:
+        return "_".join(matched)
+    if test_raw:
+        cleaned = clean_pascal_case(test_raw, 16)
+        if cleaned:
+            return cleaned
+    return "Report"
+
+def generate_compliant_proposed_name(category: str, document_type: str = '', issued_date: str = '', original_name: str = '', text: str = '', metadata: dict = None) -> str:
     cat_code = resolve_category_code(category)
-    date_val = issued_date
-    if not date_val:
-        extracted = extract_dates(f"{text} {original_name}")
-        date_val = extracted[0] if extracted else ''
-    date_formatted = format_dd_mmm_yy(date_val)
+    meta = metadata if isinstance(metadata, dict) else {}
+    doc_lower = (document_type or category or '').lower()
+    text_content = (text or '').strip()
 
     ext = '.pdf'
     if original_name and '.' in original_name:
@@ -371,7 +515,149 @@ def generate_compliant_proposed_name(category: str, document_type: str = '', iss
         if 2 <= len(raw_ext) <= 6:
             ext = raw_ext
 
-    max_doc_len = max(4, 40 - 3 - 1 - 1 - 7 - len(ext))
+    # 1. Doctor's Prescription
+    # Special naming: <HOSPITAL NAME IN SHORT>_<Doctor's Name>_<Patient's Name>_[Date on prescription in DDMMMYY format]
+    is_prescription = 'prescription' in doc_lower or 'medicalrx' in doc_lower
+    has_rx_details = bool(
+        meta.get('hospital_name') or meta.get('doctor_name') or meta.get('patient_name') or
+        (text_content and (re.search(r'\bDr\.?\s+[A-Za-z]', text_content, re.IGNORECASE) or re.search(r'\b(?:hospital|clinic|patient)\b', text_content, re.IGNORECASE)))
+    )
+    if is_prescription and has_rx_details:
+        hosp = resolve_short_hospital(meta.get('hospital_name', ''), text_content)
+        dr = resolve_doctor_name(meta.get('doctor_name', ''), text_content)
+        pt = resolve_patient_name(meta.get('patient_name', ''), text_content)
+        date_val = issued_date or meta.get('issued_date') or meta.get('report_date')
+        if not date_val:
+            extracted = extract_dates(f"{text_content} {original_name}")
+            date_val = extracted[0] if extracted else ''
+        date_formatted = format_dd_mmm_yy(date_val)
+        return f"{hosp}_{dr}_{pt}_{date_formatted}{ext}"
+
+    # 2. Lab Reports
+    # Special naming: <LAB_NAME>_<Various tests in short like LFT, KFT, USG, etc>_[Date of report in DDMMMYY format]
+    is_lab = any(k in doc_lower for k in ('diagnostic', 'lab', 'pathology', 'blood test', 'diaglab', 'bloottest', 'pathrpt'))
+    has_lab_details = bool(
+        meta.get('lab_name') or meta.get('test_name') or meta.get('tests') or
+        (text_content and any(any(re.search(p, text_content, re.IGNORECASE) for p in pats) for pats, _ in KNOWN_TESTS)) or
+        (text_content and any(any(re.search(p, text_content, re.IGNORECASE) for p in pats) for pats, _ in KNOWN_LABS))
+    )
+    if is_lab and has_lab_details:
+        lab = resolve_short_lab(meta.get('lab_name', ''), text_content)
+        tests = resolve_short_tests(meta.get('test_name') or meta.get('tests', ''), text_content, document_type)
+        date_val = issued_date or meta.get('issued_date') or meta.get('report_date')
+        if not date_val:
+            extracted = extract_dates(f"{text_content} {original_name}")
+            date_val = extracted[0] if extracted else ''
+        date_formatted = format_dd_mmm_yy(date_val)
+        return f"{lab}_{tests}_{date_formatted}{ext}"
+
+    # 3. Indian IDs in ideal format (PAN Card, Passport, Voter ID, Aadhaar, Driving License)
+    # 3a. PAN Card: PAN_<PAN No>_<Person Name>_[DDMMMYY]
+    is_pan = 'pan card' in doc_lower or 'permanent account number' in doc_lower or doc_lower == 'pan'
+    if is_pan:
+        pan_no = meta.get('pan_number') or meta.get('id_number') or ''
+        if not pan_no and text_content:
+            m = re.search(r'\b([A-Z]{5}[0-9]{4}[A-Z])\b', text_content)
+            if m:
+                pan_no = m.group(1)
+        pan_clean = str(pan_no).strip().upper() if pan_no else ''
+        if re.match(r'^[A-Z]{5}[0-9]{4}[A-Z]$', pan_clean):
+            person_name = clean_pascal_case(meta.get('full_name') or meta.get('name') or meta.get('cardholder_name', ''), 20) or 'CardHolder'
+            date_val = issued_date or meta.get('issued_date') or meta.get('date_of_birth')
+            if not date_val:
+                extracted = extract_dates(f"{text_content} {original_name}")
+                date_val = extracted[0] if extracted else ''
+            date_formatted = format_dd_mmm_yy(date_val)
+            return f"PAN_{pan_clean}_{person_name}_{date_formatted}{ext}"
+
+    # 3b. Passport: PASSPORT_<Passport no>_<Person Name>_[Valid Up To Date in DDMMMYY format]
+    is_passport = 'passport' in doc_lower
+    if is_passport:
+        passport_no = meta.get('passport_number') or meta.get('id_number') or ''
+        if not passport_no and text_content:
+            m = re.search(r'\b([A-PR-WYa-pr-wy][1-9]\d{6,7})\b', text_content) or re.search(r'\b([A-Z][0-9]{7})\b', text_content)
+            if m:
+                passport_no = m.group(1)
+        pass_clean = str(passport_no).strip().upper() if passport_no else ''
+        if pass_clean and re.match(r'^[A-Z0-9]{7,9}$', pass_clean):
+            person_name = clean_pascal_case(meta.get('full_name') or meta.get('name', ''), 20) or 'Holder'
+            valid_up_to = meta.get('valid_up_to') or meta.get('expiry_date') or meta.get('valid_until')
+            if not valid_up_to and text_content:
+                m = re.search(r'(?:valid\s*(?:up\s*to|until)?|expiry\s*date|date\s*of\s*expiry)\s*[:\-]?\s*(\d{1,2}[-/.][a-zA-Z0-9]+[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})', text_content, re.IGNORECASE)
+                if m:
+                    valid_up_to = m.group(1)
+            date_val = valid_up_to or issued_date or meta.get('issued_date')
+            if not date_val:
+                extracted = extract_dates(f"{text_content} {original_name}")
+                date_val = extracted[0] if extracted else ''
+            date_formatted = format_dd_mmm_yy(date_val)
+            return f"PASSPORT_{pass_clean}_{person_name}_{date_formatted}{ext}"
+
+    # 3c. Voter ID: VOTERID_<EPIC No>_<Person Name>_[DDMMMYY]
+    is_voter = 'voter' in doc_lower
+    if is_voter:
+        epic_no = meta.get('epic_number') or meta.get('voter_id') or meta.get('id_number') or ''
+        if not epic_no and text_content:
+            m = re.search(r'\b([A-Z]{3}[0-9]{7})\b', text_content)
+            if m:
+                epic_no = m.group(1)
+        epic_clean = str(epic_no).strip().upper() if epic_no else ''
+        if epic_clean and re.match(r'^[A-Z]{3}[0-9]{7}$', epic_clean):
+            person_name = clean_pascal_case(meta.get('full_name') or meta.get('name', ''), 20) or 'Voter'
+            date_val = issued_date or meta.get('issued_date')
+            if not date_val:
+                extracted = extract_dates(f"{text_content} {original_name}")
+                date_val = extracted[0] if extracted else ''
+            date_formatted = format_dd_mmm_yy(date_val)
+            return f"VOTERID_{epic_clean}_{person_name}_{date_formatted}{ext}"
+
+    # 3d. Aadhaar: AADHAAR_<Aadhaar No>_<Person Name>_[DDMMMYY]
+    is_aadhaar = 'aadhaar' in doc_lower or 'aadhar' in doc_lower
+    if is_aadhaar:
+        aadh_no = meta.get('aadhaar_number') or meta.get('id_number') or ''
+        if not aadh_no and text_content:
+            m = re.search(r'\b(\d{4}\s?\d{4}\s?\d{4})\b', text_content)
+            if m:
+                aadh_no = re.sub(r'\s+', '', m.group(1))
+        elif aadh_no:
+            aadh_no = re.sub(r'\s+', '', str(aadh_no))
+        aadh_clean = str(aadh_no) if aadh_no else ''
+        if aadh_clean and (re.match(r'^\d{12}$', aadh_clean) or re.match(r'^[X\d]{8}\d{4}$', aadh_clean)):
+            person_name = clean_pascal_case(meta.get('full_name') or meta.get('name', ''), 20) or 'Resident'
+            date_val = issued_date or meta.get('issued_date')
+            if not date_val:
+                extracted = extract_dates(f"{text_content} {original_name}")
+                date_val = extracted[0] if extracted else ''
+            date_formatted = format_dd_mmm_yy(date_val)
+            return f"AADHAAR_{aadh_clean}_{person_name}_{date_formatted}{ext}"
+
+    # 3e. Driving License: DRIVINGLIC_<DL No>_<Person Name>_[DDMMMYY]
+    is_dl = 'driving' in doc_lower
+    if is_dl:
+        dl_no = meta.get('dl_number') or meta.get('driving_license_number') or meta.get('id_number') or ''
+        if not dl_no and text_content:
+            m = re.search(r'\b([A-Z]{2}[0-9]{2,3}[0-9]{7,11})\b', text_content)
+            if m:
+                dl_no = m.group(1)
+        dl_clean = re.sub(r'[\s\-]', '', str(dl_no)).upper() if dl_no else ''
+        if len(dl_clean) >= 9:
+            person_name = clean_pascal_case(meta.get('full_name') or meta.get('name', ''), 20) or 'Driver'
+            date_val = issued_date or meta.get('issued_date')
+            if not date_val:
+                extracted = extract_dates(f"{text_content} {original_name}")
+                date_val = extracted[0] if extracted else ''
+            date_formatted = format_dd_mmm_yy(date_val)
+            return f"DRIVINGLIC_{dl_clean}_{person_name}_{date_formatted}{ext}"
+
+    # 4. Standard taxonomy naming convention:
+    # Strict formula: CAT_DocTypeAbbrev_[dd,MMM,yy].ext <= 40 chars
+    date_val = issued_date or meta.get('issued_date')
+    if not date_val:
+        extracted = extract_dates(f"{text_content} {original_name}")
+        date_val = extracted[0] if extracted else ''
+    date_formatted = format_dd_mmm_yy(date_val)
+
+    max_doc_len = max(4, 40 - 3 - 1 - 1 - len(date_formatted) - len(ext))
     effective_type = document_type or category
     abbrev = abbreviate_doc_type(effective_type, max_doc_len)
 
@@ -383,23 +669,33 @@ def generate_compliant_proposed_name(category: str, document_type: str = '', iss
     return filename
 
 def is_compliant_proposed_name(name: str) -> bool:
-    """Check if filename strictly follows the Android <= 40-char naming convention:
-    CAT_DocumentNameAbbrev_ddMMMyy.ext
+    """Check if filename strictly follows compliant naming conventions:
+    1. Standard: CAT_DocumentNameAbbrev_[dd,MMM,yy].ext (<= 40 chars)
+    2. Indian IDs: PAN_..., PASSPORT_..., VOTERID_..., AADHAAR_..., DRIVINGLIC_...
+    3. Prescription: <Hospital>_<Doctor>_<Patient>_[dd,MMM,yy].ext
+    4. Lab Report: <Lab>_<Tests>_[dd,MMM,yy].ext
     """
-    if not name or not isinstance(name, str) or len(name) > 40 or name in ('N/A', '...'):
+    if not name or not isinstance(name, str) or name in ('N/A', '...'):
         return False
-    return bool(re.match(r'^[A-Z]{3}_[A-Za-z0-9]+_[0-9]{2}[A-Za-z]{3}[0-9]{2}\.[a-zA-Z0-9]+$', name))
+    if len(name) <= 40 and re.match(r'^[A-Z]{3}_[A-Za-z0-9]+_\[[0-9]{2},[A-Za-z]{3},[0-9]{2}\]\.[a-zA-Z0-9]+$', name):
+        return True
+    if re.match(r'^(?:PAN|PASSPORT|VOTERID|AADHAAR|DRIVINGLIC)_[A-Za-z0-9]+_[A-Za-z0-9]+_\[[0-9]{2},[A-Za-z]{3},[0-9]{2}\]\.[a-zA-Z0-9]+$', name):
+        return True
+    if re.match(r'^[A-Za-z0-9]+_Dr[A-Za-z0-9]+_[A-Za-z0-9]+_\[[0-9]{2},[A-Za-z]{3},[0-9]{2}\]\.[a-zA-Z0-9]+$', name):
+        return True
+    if re.match(r'^[A-Za-z0-9]+_[A-Za-z0-9_]+_\[[0-9]{2},[A-Za-z]{3},[0-9]{2}\]\.[a-zA-Z0-9]+$', name):
+        return True
+    return False
 
-def generate_proposed_name(category, text="", original_name="", document_type="", issued_date=""):
-    """Generate a compliant <= 40 char proposed name strictly consistent with Android app:
-    CAT_DocumentNameAbbrev_ddMMMyy.ext
-    """
+def generate_proposed_name(category, text="", original_name="", document_type="", issued_date="", metadata=None):
+    """Generate a compliant proposed name strictly consistent with Android app and Cloudflare worker."""
     return generate_compliant_proposed_name(
         category=category,
         document_type=document_type,
         issued_date=issued_date,
         original_name=original_name,
-        text=text
+        text=text,
+        metadata=metadata
     )
 
 def classify_and_name_locally(text, original_name="", return_details=False):

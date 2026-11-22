@@ -734,7 +734,7 @@ object Classifier {
         "dec" to 11, "december" to 11
     )
 
-    fun formatDdMMMyy(rawDate: String?): String {
+    fun formatDdMMMyy(rawDate: String?, fileTimestampMillis: Long = 0L): String {
         if (!rawDate.isNullOrBlank()) {
             val s = rawDate.trim()
             // 1. YYYY-MM-DD
@@ -744,7 +744,7 @@ object Classifier {
                 val mo = mYmd.groupValues[2].toInt() - 1
                 val d = mYmd.groupValues[3].toInt()
                 if (mo in 0..11 && d in 1..31) {
-                    return String.format(Locale.US, "%02d%s%02d", d, MONTH_NAMES[mo], y)
+                    return String.format(Locale.US, "[%02d,%s,%02d]", d, MONTH_NAMES[mo], y)
                 }
             }
             // 2. DD-MM-YYYY or DD/MM/YY
@@ -755,7 +755,7 @@ object Classifier {
                 var y = mDmy.groupValues[3].toInt()
                 if (y > 1900) y %= 100
                 if (mo in 0..11 && d in 1..31) {
-                    return String.format(Locale.US, "%02d%s%02d", d, MONTH_NAMES[mo], y)
+                    return String.format(Locale.US, "[%02d,%s,%02d]", d, MONTH_NAMES[mo], y)
                 }
             }
             // 3. DD-Mon-YYYY or DD Mon YYYY or DDMonYY
@@ -767,7 +767,7 @@ object Classifier {
                 if (y > 1900) y %= 100
                 val mo = MONTH_LOOKUP[mStr] ?: MONTH_LOOKUP[mStr.take(3)]
                 if (mo != null && d in 1..31) {
-                    return String.format(Locale.US, "%02d%s%02d", d, MONTH_NAMES[mo], y)
+                    return String.format(Locale.US, "[%02d,%s,%02d]", d, MONTH_NAMES[mo], y)
                 }
             }
             // 4. Mon DD, YYYY
@@ -779,15 +779,17 @@ object Classifier {
                 if (y > 1900) y %= 100
                 val mo = MONTH_LOOKUP[mStr] ?: MONTH_LOOKUP[mStr.take(3)]
                 if (mo != null && d in 1..31) {
-                    return String.format(Locale.US, "%02d%s%02d", d, MONTH_NAMES[mo], y)
+                    return String.format(Locale.US, "[%02d,%s,%02d]", d, MONTH_NAMES[mo], y)
                 }
             }
         }
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance().apply {
+            if (fileTimestampMillis > 0L) timeInMillis = fileTimestampMillis
+        }
         val d = cal.get(Calendar.DAY_OF_MONTH)
         val mo = cal.get(Calendar.MONTH)
         val y = cal.get(Calendar.YEAR) % 100
-        return String.format(Locale.US, "%02d%s%02d", d, MONTH_NAMES[mo], y)
+        return String.format(Locale.US, "[%02d,%s,%02d]", d, MONTH_NAMES[mo], y)
     }
 
     val PHRASE_ABBREVIATIONS = mapOf(
@@ -935,18 +937,178 @@ object Classifier {
         return result.take(maxLen)
     }
 
+    fun cleanPascalCase(str: String?, maxLen: Int = 20): String {
+        if (str.isNullOrBlank()) return ""
+        val clean = str.replace(Regex("""[_\-.]+"""), " ").replace(Regex("""[^a-zA-Z0-9\s]"""), "")
+        val words = clean.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return ""
+        val res = words.joinToString("") { it.lowercase().replaceFirstChar { c -> c.uppercase() } }
+        return res.take(maxLen)
+    }
+
+    private data class HospitalRule(val regexes: List<Regex>, val short: String)
+    private val knownHospitals = listOf(
+        HospitalRule(listOf(Regex("""max""", RegexOption.IGNORE_CASE)), "Max"),
+        HospitalRule(listOf(Regex("""apollo""", RegexOption.IGNORE_CASE), Regex("""apolo""", RegexOption.IGNORE_CASE)), "Apollo"),
+        HospitalRule(listOf(Regex("""ganga\s*ram""", RegexOption.IGNORE_CASE)), "GangaRam"),
+        HospitalRule(listOf(Regex("""jaypee""", RegexOption.IGNORE_CASE)), "Jaypee"),
+        HospitalRule(listOf(Regex("""fortis""", RegexOption.IGNORE_CASE)), "Fortis"),
+        HospitalRule(listOf(Regex("""medanta""", RegexOption.IGNORE_CASE)), "Medanta"),
+        HospitalRule(listOf(Regex("""aiims""", RegexOption.IGNORE_CASE)), "AIIMS"),
+        HospitalRule(listOf(Regex("""manipal""", RegexOption.IGNORE_CASE)), "Manipal"),
+        HospitalRule(listOf(Regex("""narayana""", RegexOption.IGNORE_CASE)), "Narayana"),
+        HospitalRule(listOf(Regex("""columbia\s*asia""", RegexOption.IGNORE_CASE)), "ColumbiaAsia"),
+        HospitalRule(listOf(Regex("""artemis""", RegexOption.IGNORE_CASE)), "Artemis"),
+        HospitalRule(listOf(Regex("""kims""", RegexOption.IGNORE_CASE)), "KIMS"),
+        HospitalRule(listOf(Regex("""care\s*hosp""", RegexOption.IGNORE_CASE)), "Care"),
+        HospitalRule(listOf(Regex("""hinduja""", RegexOption.IGNORE_CASE)), "Hinduja"),
+        HospitalRule(listOf(Regex("""kokilaben""", RegexOption.IGNORE_CASE)), "Kokilaben")
+    )
+
+    fun resolveShortHospital(hospitalRaw: String?, text: String = ""): String {
+        val combined = "${hospitalRaw ?: ""} $text"
+        for (h in knownHospitals) {
+            if (h.regexes.any { it.containsMatchIn(combined) }) {
+                return h.short
+            }
+        }
+        if (!hospitalRaw.isNullOrBlank()) {
+            val cleaned = cleanPascalCase(hospitalRaw, 12)
+            if (cleaned.isNotBlank()) return cleaned
+        }
+        return "Hospital"
+    }
+
+    private val DOCTOR_CREDENTIALS = setOf("rx", "md", "mbbs", "ms", "frcs", "bams", "bhms", "dnb", "dm", "mch", "consultant", "physician", "surgeon")
+    private val PATIENT_STOPWORDS = setOf("age", "aged", "years", "yr", "yrs", "male", "female", "m", "f", "is", "was", "bed", "rest", "admitted", "opd", "ipd")
+
+    fun resolveDoctorName(doctorRaw: String?, text: String = ""): String {
+        var docStr = doctorRaw?.trim()
+        if (docStr.isNullOrBlank() && text.isNotBlank()) {
+            val m = Regex("""\bDr\.?\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)\b""", RegexOption.IGNORE_CASE).find(text)
+            if (m != null) docStr = m.groupValues[1]
+        }
+        if (docStr.isNullOrBlank()) return "DrDoctor"
+
+        val clean = docStr.replace(Regex("""[^a-zA-Z0-9\s]"""), "").trim()
+        val tokens = clean.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return "DrDoctor"
+
+        var mainTokens = tokens
+        if (tokens[0].equals("dr", ignoreCase = true) || tokens[0].equals("doctor", ignoreCase = true)) {
+            mainTokens = tokens.drop(1)
+        }
+        if (mainTokens.isEmpty()) return "DrDoctor"
+
+        val validTokens = mainTokens.filter { !DOCTOR_CREDENTIALS.contains(it.lowercase()) }
+        val targetTokens = if (validTokens.isNotEmpty()) validTokens else mainTokens
+        val lastName = targetTokens.last()
+        val formattedLast = lastName.lowercase().replaceFirstChar { it.uppercase() }
+        return "Dr${formattedLast.take(14)}"
+    }
+
+    fun resolvePatientName(patientRaw: String?, text: String = ""): String {
+        var pStr = patientRaw?.trim()
+        if (pStr.isNullOrBlank() && text.isNotBlank()) {
+            val m = Regex("""\b(?:Patient|Name|Pt\.?)\s*[:\-]?\s*([A-Za-z]+(?:\s+[A-Za-z]+)?)\b""", RegexOption.IGNORE_CASE).find(text)
+            if (m != null) {
+                val cand = m.groupValues[1].trim()
+                val candTokens = cand.split(Regex("""\s+""")).map { it.lowercase() }
+                if (!candTokens.any { PATIENT_STOPWORDS.contains(it) }) {
+                    pStr = cand
+                }
+            }
+        }
+        if (pStr.isNullOrBlank()) return "Patient"
+        val tokens = pStr.split(Regex("""\s+""")).filter { !PATIENT_STOPWORDS.contains(it.lowercase()) }
+        if (tokens.isEmpty()) return "Patient"
+        val pascal = cleanPascalCase(tokens.joinToString(" "), 18)
+        return if (pascal.isNotBlank()) pascal else "Patient"
+    }
+
+    private data class LabRule(val regexes: List<Regex>, val short: String)
+    private val knownLabs = listOf(
+        LabRule(listOf(Regex("""lal\s*path""", RegexOption.IGNORE_CASE), Regex("""dr\s*lal""", RegexOption.IGNORE_CASE)), "LalPath"),
+        LabRule(listOf(Regex("""\bsrl\b""", RegexOption.IGNORE_CASE), Regex("""agilus""", RegexOption.IGNORE_CASE)), "SRL"),
+        LabRule(listOf(Regex("""metropolis""", RegexOption.IGNORE_CASE)), "Metropolis"),
+        LabRule(listOf(Regex("""thyrocare""", RegexOption.IGNORE_CASE)), "Thyrocare"),
+        LabRule(listOf(Regex("""pathkind""", RegexOption.IGNORE_CASE)), "Pathkind"),
+        LabRule(listOf(Regex("""apollo\s*diag""", RegexOption.IGNORE_CASE), Regex("""apollo\s*clinic""", RegexOption.IGNORE_CASE)), "ApolloDiag"),
+        LabRule(listOf(Regex("""max\s*lab""", RegexOption.IGNORE_CASE)), "MaxLab"),
+        LabRule(listOf(Regex("""suburban""", RegexOption.IGNORE_CASE)), "Suburban"),
+        LabRule(listOf(Regex("""vijaya""", RegexOption.IGNORE_CASE)), "Vijaya"),
+        LabRule(listOf(Regex("""quest\s*diag""", RegexOption.IGNORE_CASE)), "Quest"),
+        LabRule(listOf(Regex("""healthians""", RegexOption.IGNORE_CASE)), "Healthians"),
+        LabRule(listOf(Regex("""tata\s*1mg""", RegexOption.IGNORE_CASE), Regex("""1mg""", RegexOption.IGNORE_CASE)), "Tata1mg"),
+        LabRule(listOf(Regex("""redcliffe""", RegexOption.IGNORE_CASE)), "Redcliffe")
+    )
+
+    fun resolveShortLab(labRaw: String?, text: String = ""): String {
+        val combined = "${labRaw ?: ""} $text"
+        for (l in knownLabs) {
+            if (l.regexes.any { it.containsMatchIn(combined) }) {
+                return l.short
+            }
+        }
+        if (!labRaw.isNullOrBlank()) {
+            val cleaned = cleanPascalCase(labRaw, 12)
+            if (cleaned.isNotBlank()) return cleaned
+        }
+        return "Lab"
+    }
+
+    private data class TestRule(val regexes: List<Regex>, val short: String)
+    private val knownTests = listOf(
+        TestRule(listOf(Regex("""\blft\b""", RegexOption.IGNORE_CASE), Regex("""liver\s+function""", RegexOption.IGNORE_CASE), Regex("""sgot""", RegexOption.IGNORE_CASE), Regex("""sgpt""", RegexOption.IGNORE_CASE), Regex("""bilirubin""", RegexOption.IGNORE_CASE)), "LFT"),
+        TestRule(listOf(Regex("""\bkft\b""", RegexOption.IGNORE_CASE), Regex("""\brft\b""", RegexOption.IGNORE_CASE), Regex("""kidney\s+function""", RegexOption.IGNORE_CASE), Regex("""renal\s+function""", RegexOption.IGNORE_CASE), Regex("""creatinine""", RegexOption.IGNORE_CASE)), "KFT"),
+        TestRule(listOf(Regex("""\bcbc\b""", RegexOption.IGNORE_CASE), Regex("""complete\s+blood""", RegexOption.IGNORE_CASE), Regex("""hemogram""", RegexOption.IGNORE_CASE), Regex("""platelet""", RegexOption.IGNORE_CASE)), "CBC"),
+        TestRule(listOf(Regex("""\busg\b""", RegexOption.IGNORE_CASE), Regex("""ultrasound""", RegexOption.IGNORE_CASE), Regex("""ultrasonography""", RegexOption.IGNORE_CASE), Regex("""sonography""", RegexOption.IGNORE_CASE)), "USG"),
+        TestRule(listOf(Regex("""\blipid\b""", RegexOption.IGNORE_CASE), Regex("""cholesterol""", RegexOption.IGNORE_CASE), Regex("""triglycerides""", RegexOption.IGNORE_CASE)), "Lipid"),
+        TestRule(listOf(Regex("""\bthyroid\b""", RegexOption.IGNORE_CASE), Regex("""\btft\b""", RegexOption.IGNORE_CASE), Regex("""\btsh\b""", RegexOption.IGNORE_CASE)), "Thyroid"),
+        TestRule(listOf(Regex("""\bhba1c\b""", RegexOption.IGNORE_CASE), Regex("""glycated""", RegexOption.IGNORE_CASE), Regex("""blood\s+sugar""", RegexOption.IGNORE_CASE), Regex("""glucose""", RegexOption.IGNORE_CASE)), "HbA1c"),
+        TestRule(listOf(Regex("""\burine\b""", RegexOption.IGNORE_CASE)), "Urine"),
+        TestRule(listOf(Regex("""\bmri\b""", RegexOption.IGNORE_CASE)), "MRI"),
+        TestRule(listOf(Regex("""\bct\b""", RegexOption.IGNORE_CASE), Regex("""computed\s+tomography""", RegexOption.IGNORE_CASE)), "CT"),
+        TestRule(listOf(Regex("""\bx[- ]?ray\b""", RegexOption.IGNORE_CASE)), "XRay"),
+        TestRule(listOf(Regex("""\becg\b""", RegexOption.IGNORE_CASE), Regex("""\bekg\b""", RegexOption.IGNORE_CASE)), "ECG"),
+        TestRule(listOf(Regex("""\bbiopsy\b""", RegexOption.IGNORE_CASE), Regex("""histopath""", RegexOption.IGNORE_CASE)), "Biopsy"),
+        TestRule(listOf(Regex("""\bvit(?:amin)?\s*d\b""", RegexOption.IGNORE_CASE)), "VitD"),
+        TestRule(listOf(Regex("""\bvit(?:amin)?\s*b12\b""", RegexOption.IGNORE_CASE)), "VitB12")
+    )
+
+    fun resolveShortTests(testRaw: String?, text: String = "", docType: String = ""): String {
+        val combined = "${testRaw ?: ""} $docType $text"
+        val matched = mutableListOf<String>()
+        for (t in knownTests) {
+            if (t.regexes.any { it.containsMatchIn(combined) }) {
+                if (!matched.contains(t.short)) {
+                    matched.add(t.short)
+                    if (matched.size >= 3) break
+                }
+            }
+        }
+        if (matched.isNotEmpty()) {
+            return matched.joinToString("_")
+        }
+        if (!testRaw.isNullOrBlank()) {
+            val cleaned = cleanPascalCase(testRaw, 16)
+            if (cleaned.isNotBlank()) return cleaned
+        }
+        return "Report"
+    }
+
     fun generateCompliantProposedName(
         category: String,
         documentType: String? = null,
         issuedDate: String? = null,
         originalName: String = "",
-        extractedText: String = ""
+        extractedText: String = "",
+        fileModifiedMillis: Long = 0L,
+        metadata: JSONObject? = null
     ): String {
         val catCode = resolveCategoryCode(category)
-        val resolvedDate = issuedDate?.ifBlank { null }
-            ?: extractDate(extractedText).ifBlank { null }
-            ?: extractDate(originalName).ifBlank { null }
-        val dateFormatted = formatDdMMMyy(resolvedDate)
+        val docLower = (documentType ?: category).lowercase()
+        val textContent = extractedText.trim()
 
         var ext = ".pdf"
         if (originalName.contains(".")) {
@@ -956,9 +1118,186 @@ object Classifier {
             }
         }
 
-        // Strict 40-character maximum formula:
-        // CAT (3) + _ (1) + DocumentName (max) + _ (1) + Date (7) + ext.length <= 40
-        val maxDocLen = Math.max(4, 40 - 3 - 1 - 1 - 7 - ext.length)
+        // 1. Doctor's Prescription
+        // Special naming: <HOSPITAL NAME IN SHORT>_<Doctor's Name>_<Patient's Name>_[Date on prescription in DDMMMYY format]
+        val isPrescription = docLower.contains("prescription") || docLower.contains("medicalrx")
+        val hasPrescriptionDetails = metadata?.has("hospital_name") == true ||
+                metadata?.has("doctor_name") == true ||
+                metadata?.has("patient_name") == true ||
+                (textContent.isNotBlank() && (Regex("""\bDr\.?\s+[A-Za-z]""", RegexOption.IGNORE_CASE).containsMatchIn(textContent) || Regex("""\b(?:hospital|clinic|patient)\b""", RegexOption.IGNORE_CASE).containsMatchIn(textContent)))
+        if (isPrescription && hasPrescriptionDetails) {
+            val hosp = resolveShortHospital(metadata?.optString("hospital_name"), textContent)
+            val dr = resolveDoctorName(metadata?.optString("doctor_name"), textContent)
+            val pt = resolvePatientName(metadata?.optString("patient_name"), textContent)
+            val resolvedDate = issuedDate?.ifBlank { null }
+                ?: metadata?.optString("issued_date")?.ifBlank { null }
+                ?: metadata?.optString("report_date")?.ifBlank { null }
+                ?: extractDate(textContent).ifBlank { null }
+                ?: extractDate(originalName).ifBlank { null }
+            val dateFormatted = formatDdMMMyy(resolvedDate, fileModifiedMillis)
+            return "${hosp}_${dr}_${pt}_${dateFormatted}${ext}"
+        }
+
+        // 2. Lab Reports
+        // Special naming: <LAB_NAME>_<Various tests in short like LFT, KFT, USG, etc>_[Date of report in DDMMMYY format]
+        val isLabReport = docLower.contains("diagnostic") || docLower.contains("lab") || docLower.contains("pathology") || docLower.contains("blood test") || docLower.contains("diaglab") || docLower.contains("bloottest") || docLower.contains("pathrpt")
+        val hasLabDetails = metadata?.has("lab_name") == true ||
+                metadata?.has("test_name") == true ||
+                metadata?.has("tests") == true ||
+                (textContent.isNotBlank() && knownTests.any { t -> t.regexes.any { it.containsMatchIn(textContent) } }) ||
+                (textContent.isNotBlank() && knownLabs.any { l -> l.regexes.any { it.containsMatchIn(textContent) } })
+        if (isLabReport && hasLabDetails) {
+            val lab = resolveShortLab(metadata?.optString("lab_name"), textContent)
+            val tests = resolveShortTests(metadata?.optString("test_name")?.ifBlank { metadata?.optString("tests") }, textContent, documentType ?: "")
+            val resolvedDate = issuedDate?.ifBlank { null }
+                ?: metadata?.optString("issued_date")?.ifBlank { null }
+                ?: metadata?.optString("report_date")?.ifBlank { null }
+                ?: extractDate(textContent).ifBlank { null }
+                ?: extractDate(originalName).ifBlank { null }
+            val dateFormatted = formatDdMMMyy(resolvedDate, fileModifiedMillis)
+            return "${lab}_${tests}_${dateFormatted}${ext}"
+        }
+
+        // 3. Indian IDs in ideal format
+        // 3a. PAN Card: PAN_<PAN No>_<Person Name>_[DDMMMYY]
+        val isPan = docLower.contains("pan card") || docLower.contains("permanent account number") || docLower == "pan"
+        if (isPan) {
+            var panNo = metadata?.optString("pan_number")?.ifBlank { null }
+                ?: metadata?.optString("id_number")?.ifBlank { null }
+            if (panNo == null && textContent.isNotBlank()) {
+                val m = Regex("""\b([A-Z]{5}[0-9]{4}[A-Z])\b""").find(textContent)
+                if (m != null) panNo = m.groupValues[1]
+            }
+            val panClean = panNo?.trim()?.uppercase() ?: ""
+            if (Regex("""^[A-Z]{5}[0-9]{4}[A-Z]$""").matches(panClean)) {
+                val rawPerson = metadata?.optString("full_name")?.ifBlank { null }
+                    ?: metadata?.optString("name")?.ifBlank { null }
+                    ?: metadata?.optString("cardholder_name")?.ifBlank { null }
+                val personName = cleanPascalCase(rawPerson, 20).ifBlank { "CardHolder" }
+                val resolvedDate = issuedDate?.ifBlank { null }
+                    ?: metadata?.optString("issued_date")?.ifBlank { null }
+                    ?: metadata?.optString("date_of_birth")?.ifBlank { null }
+                    ?: extractDate(textContent).ifBlank { null }
+                    ?: extractDate(originalName).ifBlank { null }
+                val dateFormatted = formatDdMMMyy(resolvedDate, fileModifiedMillis)
+                return "PAN_${panClean}_${personName}_${dateFormatted}${ext}"
+            }
+        }
+
+        // 3b. Passport: PASSPORT_<Passport no>_<Person Name>_[Valid Up To Date in DDMMMYY format]
+        val isPassport = docLower.contains("passport")
+        if (isPassport) {
+            var passportNo = metadata?.optString("passport_number")?.ifBlank { null }
+                ?: metadata?.optString("id_number")?.ifBlank { null }
+            if (passportNo == null && textContent.isNotBlank()) {
+                val m = Regex("""\b([A-PR-WYa-pr-wy][1-9]\d{6,7})\b""").find(textContent)
+                    ?: Regex("""\b([A-Z][0-9]{7})\b""").find(textContent)
+                if (m != null) passportNo = m.groupValues[1]
+            }
+            val passClean = passportNo?.trim()?.uppercase() ?: ""
+            if (passClean.isNotBlank() && Regex("""^[A-Z0-9]{7,9}$""").matches(passClean)) {
+                val rawPerson = metadata?.optString("full_name")?.ifBlank { null }
+                    ?: metadata?.optString("name")?.ifBlank { null }
+                val personName = cleanPascalCase(rawPerson, 20).ifBlank { "Holder" }
+                var validUpTo = metadata?.optString("valid_up_to")?.ifBlank { null }
+                    ?: metadata?.optString("expiry_date")?.ifBlank { null }
+                    ?: metadata?.optString("valid_until")?.ifBlank { null }
+                if (validUpTo == null && textContent.isNotBlank()) {
+                    val m = Regex("""(?:valid\s*(?:up\s*to|until)?|expiry\s*date|date\s*of\s*expiry)\s*[:\-]?\s*(\d{1,2}[-/.][a-zA-Z0-9]+[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})""", RegexOption.IGNORE_CASE).find(textContent)
+                    if (m != null) validUpTo = m.groupValues[1]
+                }
+                val resolvedDate = validUpTo
+                    ?: issuedDate?.ifBlank { null }
+                    ?: metadata?.optString("issued_date")?.ifBlank { null }
+                    ?: extractDate(textContent).ifBlank { null }
+                    ?: extractDate(originalName).ifBlank { null }
+                val dateFormatted = formatDdMMMyy(resolvedDate, fileModifiedMillis)
+                return "PASSPORT_${passClean}_${personName}_${dateFormatted}${ext}"
+            }
+        }
+
+        // 3c. Voter ID: VOTERID_<EPIC No>_<Person Name>_[DDMMMYY]
+        val isVoter = docLower.contains("voter")
+        if (isVoter) {
+            var epicNo = metadata?.optString("epic_number")?.ifBlank { null }
+                ?: metadata?.optString("voter_id")?.ifBlank { null }
+                ?: metadata?.optString("id_number")?.ifBlank { null }
+            if (epicNo == null && textContent.isNotBlank()) {
+                val m = Regex("""\b([A-Z]{3}[0-9]{7})\b""").find(textContent)
+                if (m != null) epicNo = m.groupValues[1]
+            }
+            val epicClean = epicNo?.trim()?.uppercase() ?: ""
+            if (epicClean.isNotBlank() && Regex("""^[A-Z]{3}[0-9]{7}$""").matches(epicClean)) {
+                val rawPerson = metadata?.optString("full_name")?.ifBlank { null }
+                    ?: metadata?.optString("name")?.ifBlank { null }
+                val personName = cleanPascalCase(rawPerson, 20).ifBlank { "Voter" }
+                val resolvedDate = issuedDate?.ifBlank { null }
+                    ?: metadata?.optString("issued_date")?.ifBlank { null }
+                    ?: extractDate(textContent).ifBlank { null }
+                    ?: extractDate(originalName).ifBlank { null }
+                val dateFormatted = formatDdMMMyy(resolvedDate, fileModifiedMillis)
+                return "VOTERID_${epicClean}_${personName}_${dateFormatted}${ext}"
+            }
+        }
+
+        // 3d. Aadhaar: AADHAAR_<Aadhaar No>_<Person Name>_[DDMMMYY]
+        val isAadhaar = docLower.contains("aadhaar") || docLower.contains("aadhar")
+        if (isAadhaar) {
+            var aadhNo = metadata?.optString("aadhaar_number")?.ifBlank { null }
+                ?: metadata?.optString("id_number")?.ifBlank { null }
+            if (aadhNo == null && textContent.isNotBlank()) {
+                val m = Regex("""\b(\d{4}\s?\d{4}\s?\d{4})\b""").find(textContent)
+                if (m != null) aadhNo = m.groupValues[1].replace(Regex("""\s+"""), "")
+            } else if (aadhNo != null) {
+                aadhNo = aadhNo.replace(Regex("""\s+"""), "")
+            }
+            val aadhClean = aadhNo ?: ""
+            if (aadhClean.isNotBlank() && (Regex("""^\d{12}$""").matches(aadhClean) || Regex("""^[X\d]{8}\d{4}$""").matches(aadhClean))) {
+                val rawPerson = metadata?.optString("full_name")?.ifBlank { null }
+                    ?: metadata?.optString("name")?.ifBlank { null }
+                val personName = cleanPascalCase(rawPerson, 20).ifBlank { "Resident" }
+                val resolvedDate = issuedDate?.ifBlank { null }
+                    ?: metadata?.optString("issued_date")?.ifBlank { null }
+                    ?: extractDate(textContent).ifBlank { null }
+                    ?: extractDate(originalName).ifBlank { null }
+                val dateFormatted = formatDdMMMyy(resolvedDate, fileModifiedMillis)
+                return "AADHAAR_${aadhClean}_${personName}_${dateFormatted}${ext}"
+            }
+        }
+
+        // 3e. Driving License: DRIVINGLIC_<DL No>_<Person Name>_[DDMMMYY]
+        val isDl = docLower.contains("driving")
+        if (isDl) {
+            var dlNo = metadata?.optString("dl_number")?.ifBlank { null }
+                ?: metadata?.optString("driving_license_number")?.ifBlank { null }
+                ?: metadata?.optString("id_number")?.ifBlank { null }
+            if (dlNo == null && textContent.isNotBlank()) {
+                val m = Regex("""\b([A-Z]{2}[0-9]{2,3}[0-9]{7,11})\b""").find(textContent)
+                if (m != null) dlNo = m.groupValues[1]
+            }
+            val dlClean = dlNo?.replace(Regex("""[\s\-]"""), "")?.uppercase() ?: ""
+            if (dlClean.length >= 9) {
+                val rawPerson = metadata?.optString("full_name")?.ifBlank { null }
+                    ?: metadata?.optString("name")?.ifBlank { null }
+                val personName = cleanPascalCase(rawPerson, 20).ifBlank { "Driver" }
+                val resolvedDate = issuedDate?.ifBlank { null }
+                    ?: metadata?.optString("issued_date")?.ifBlank { null }
+                    ?: extractDate(textContent).ifBlank { null }
+                    ?: extractDate(originalName).ifBlank { null }
+                val dateFormatted = formatDdMMMyy(resolvedDate, fileModifiedMillis)
+                return "DRIVINGLIC_${dlClean}_${personName}_${dateFormatted}${ext}"
+            }
+        }
+
+        // 4. Standard taxonomy naming convention:
+        // Strict formula: CAT_DocTypeAbbrev_[dd,MMM,yy].ext <= 40 chars
+        val resolvedDate = issuedDate?.ifBlank { null }
+            ?: metadata?.optString("issued_date")?.ifBlank { null }
+            ?: extractDate(textContent).ifBlank { null }
+            ?: extractDate(originalName).ifBlank { null }
+        val dateFormatted = formatDdMMMyy(resolvedDate, fileModifiedMillis)
+
+        val maxDocLen = Math.max(4, 40 - 3 - 1 - 1 - dateFormatted.length - ext.length)
         val effectiveDocType = if (!documentType.isNullOrBlank()) documentType else category
         val abbrev = abbreviateDocType(effectiveDocType, maxDocLen)
 

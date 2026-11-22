@@ -126,9 +126,9 @@ object HostedClassifier {
                         val j = JSONObject(errBody)
                         val activeProvider = preferredProvider.lowercase()
                         val errMsg = if (activeProvider == "groq") {
-                            j.optString("groq_message").ifBlank { j.optString("gemini_message").ifBlank { j.optString("message") } }
+                            j.optString("groq_message").ifBlank { j.optString("gemini_message").ifBlank { j.optString("message").ifBlank { j.optString("error") } } }
                         } else {
-                            j.optString("gemini_message").ifBlank { j.optString("groq_message").ifBlank { j.optString("message") } }
+                            j.optString("gemini_message").ifBlank { j.optString("groq_message").ifBlank { j.optString("message").ifBlank { j.optString("error") } } }
                         }
                         val errStatus = if (activeProvider == "groq") {
                             j.optString("groq_status").ifBlank { j.optString("gemini_status") }
@@ -136,8 +136,13 @@ object HostedClassifier {
                             j.optString("gemini_status").ifBlank { j.optString("groq_status") }
                         }
                         val provTitle = if (activeProvider == "groq") "Groq" else "Gemini"
-                        if (errMsg.isNotBlank()) "$provTitle HTTP ${connection.responseCode}: $errMsg" + (if (errStatus.isNotBlank()) " ($errStatus)" else "")
-                        else "Hosted backend HTTP ${connection.responseCode}"
+                        if (connection.responseCode == 503 && errMsg.contains("Service not configured", ignoreCase = true)) {
+                            "$provTitle HTTP 503: Service not configured (Cloudflare GEMINI_API_KEY / GROQ_API_KEY secrets not set)"
+                        } else if (errMsg.isNotBlank()) {
+                            "$provTitle HTTP ${connection.responseCode}: $errMsg" + (if (errStatus.isNotBlank()) " ($errStatus)" else "")
+                        } else {
+                            "Hosted backend HTTP ${connection.responseCode}"
+                        }
                     } catch (_: Exception) { "Hosted backend HTTP ${connection.responseCode}: $errBody" }
                 } else "Hosted backend HTTP ${connection.responseCode}"
 
@@ -169,8 +174,8 @@ object HostedClassifier {
                     Classifier.Result(name, specifics = "Invalid classification response: empty category", status = "INVALID_RESPONSE", promptSent = displayPayloadStr, rawResponse = formattedResp, metadata = metaStr)
                 } else {
                     val category = Classifier.normalizeCategory(rawCategory)
-                    if (suggested.isBlank() || suggested.length > 40) {
-                        suggested = Classifier.generateCompliantProposedName(category, docType, issuedDate, name, text)
+                    if (suggested.isBlank() || suggested.length > 80) {
+                        suggested = Classifier.generateCompliantProposedName(category, docType, issuedDate, name, text, metadata = metaObj)
                     }
                     Classifier.Result(
                         name,

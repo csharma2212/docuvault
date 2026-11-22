@@ -24,6 +24,7 @@ class SequentialGeminiQueue:
         self.current_path = None
         self.current_future = None
         self.quota_event = None
+        self.provider_failure_event = None
         self.failed_paths = set()
         self.lock = threading.Lock()
 
@@ -34,6 +35,15 @@ class SequentialGeminiQueue:
     def clear_quota_event(self):
         with self.lock:
             self.quota_event = None
+            self.failed_paths.clear()
+
+    def get_provider_failure_event(self):
+        with self.lock:
+            return self.provider_failure_event
+
+    def clear_provider_failure_event(self):
+        with self.lock:
+            self.provider_failure_event = None
             self.failed_paths.clear()
 
     def get_failed_paths(self):
@@ -59,7 +69,7 @@ class SequentialGeminiQueue:
     def submit_task(self, path_str, endpoint, token, gemini_api_key=None, on_complete=None, preferred_provider='gemini'):
         """Submit a document for sequential Gemini / Groq processing. Returns True if accepted, False if busy or quota paused."""
         with self.lock:
-            if self.quota_event is not None:
+            if self.quota_event is not None or self.provider_failure_event is not None:
                 return False
             if self.current_future and not self.current_future.done():
                 return False
@@ -106,22 +116,86 @@ class SequentialGeminiQueue:
                     self.current_path = None
                 return
 
-            result = classify_hosted(
-                target_path.name,
-                data,
-                endpoint,
-                token,
-                gemini_api_key=gemini_api_key,
-                preferred_provider=preferred_provider
-            )
-        except Exception as exc:
-            err = exc
+            providers_to_try = [preferred_provider or 'gemini']
+            alt_prov = 'groq' if (preferred_provider or '').lower() == 'gemini' else 'gemini'
+            if alt_prov not in providers_to_try:
+                providers_to_try.append(alt_prov)
+
+            prov_reports = {}
+            prov_success = False
+            actual_provider = preferred_provider or 'gemini'
+            final_result = None
+            final_err = None
+
+            for prov in providers_to_try:
+                prov_name = 'Groq' if prov.lower() == 'groq' else 'Google Gemini 3.5 Flash Lite'
+                attempts = 0
+                max_attempts = 3
+                prov_logs = []
+
+                while attempts < max_attempts:
+                    attempts += 1
+                    try:
+                        result = classify_hosted(
+                            target_path.name,
+                            data,
+                            endpoint,
+                            token,
+                            gemini_api_key=gemini_api_key,
+                            preferred_provider=prov
+                        )
+                        err = None
+                    except Exception as exc:
+                        err = exc
+                        result = None
+
+                    if result and result.get('Status') in ('OK', 'UNCATEGORIZABLE'):
+                        prov_success = True
+                        actual_provider = prov
+                        final_result = result
+                        final_err = None
+                        prov_logs.append(f"Attempt {attempts}: Success")
+                        break
+
+                    status_check = (result.get('Status') if result else '') or ''
+                    spec_check = (result.get('Specifics') if result else '') or str(err or '')
+                    is_quota = status_check == 'QUOTA_EXHAUSTED' or '429' in spec_check or 'quota' in spec_check.lower()
+                    is_auth = status_check in ('UNAUTHORIZED', 'AUTH_REQUIRED') or '401' in spec_check
+
+                    final_result = result
+                    final_err = err or Exception(spec_check)
+
+                    if is_auth:
+                        prov_logs.append(f"Attempt {attempts}: Authentication required (HTTP 401)")
+                        break
+
+                    if is_quota:
+                        prov_logs.append(f"Attempt {attempts}: Quota exhausted (HTTP 429)")
+                        break
+
+                    prov_logs.append(f"Attempt {attempts}: {spec_check[:140]}")
+
+                    if attempts < max_attempts:
+                        default_delay = 0.001 if os.environ.get('PYTEST_CURRENT_TEST') else 0.5 * attempts
+                        delay = getattr(self, 'retry_delay', default_delay)
+                        if delay > 0:
+                            time.sleep(delay)
+
+                prov_reports[prov] = prov_logs
+                if prov_success or (result and result.get('Status') in ('UNAUTHORIZED', 'AUTH_REQUIRED')):
+                    break
+
+                # Brief time gap before attempting alternative provider
+                default_gap = 0.001 if os.environ.get('PYTEST_CURRENT_TEST') else 0.5
+                gap = getattr(self, 'retry_delay', default_gap)
+                if gap > 0:
+                    time.sleep(gap)
         finally:
             elapsed = time.time() - start_time
-            if (preferred_provider or '').lower() == 'groq':
+            if (actual_provider or '').lower() == 'groq' and not os.environ.get('PYTEST_CURRENT_TEST'):
                 if 0.0 <= elapsed < 2.0:
                     time.sleep(2.0 - elapsed)
-            self._on_job_completed(path_str, result, err, endpoint, data=data, preferred_provider=preferred_provider)
+            self._on_job_completed(path_str, final_result, final_err, endpoint, data=data, preferred_provider=actual_provider, prov_reports=prov_reports, prov_success=prov_success)
             if on_complete:
                 try:
                     on_complete(path_str, result, err)
@@ -130,7 +204,7 @@ class SequentialGeminiQueue:
             with self.lock:
                 self.current_path = None
 
-    def _on_job_completed(self, path_str, result, err, endpoint, data=None, preferred_provider='gemini'):
+    def _on_job_completed(self, path_str, result, err, endpoint, data=None, preferred_provider='gemini', prov_reports=None, prov_success=False):
         target_path = Path(path_str)
         ext = target_path.suffix.lower() or '.pdf'
         if data is None and target_path.exists():
@@ -148,7 +222,7 @@ class SequentialGeminiQueue:
                 with conn:
                     conn.execute("DELETE FROM files WHERE path=?", (path_str,))
                 return
-            if result and result.get('Status') == 'OK':
+            if prov_success and result and result.get('Status') == 'OK':
                 with self.lock:
                     self.failed_paths.discard(path_str)
                 api_cat = result.get('Category') or 'Other Document'
@@ -247,6 +321,33 @@ class SequentialGeminiQueue:
                             'reset_hour': reset_hour,
                             'reset_date': reset_date,
                             'path': path_str
+                        }
+                else:
+                    prov_reports = prov_reports or {}
+                    gemini_logs = "\n".join(prov_reports.get('gemini', [status_desc]))
+                    groq_logs = "\n".join(prov_reports.get('groq', [status_desc]))
+
+                    conclusion = f"Both AI services (Gemini and Groq) were attempted 3 times each continuously with retry intervals, but failed continuously ({status_desc}). Queue processing has stopped."
+
+                    full_report = f"""SmartDocManager Dual AI Failure Report
+========================================
+File: {target_path.name}
+Conclusion: {conclusion}
+
+[Google Gemini 3.5 Flash Lite - 3 Attempts]:
+{gemini_logs}
+
+[Groq (openai/gpt-oss-20b) - 3 Attempts]:
+{groq_logs}
+"""
+                    with self.lock:
+                        self.provider_failure_event = {
+                            'provider': 'Google Gemini & Groq (3 attempts each)',
+                            'path': path_str,
+                            'file_name': target_path.name,
+                            'error': conclusion,
+                            'raw_response': prov_reports or raw_response,
+                            'full_report': full_report
                         }
 
                 specifics_obj = {

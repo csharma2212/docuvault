@@ -17,7 +17,7 @@ _Android Native (Kotlin & Jetpack Compose) · Windows Desktop (Python & Streamli
   - **Plain Text (`txt`)**: Instantaneous on-device UTF-8 stream reading.
   - **Modern Office XML (`docx`, `xlsx`, `pptx`)**: Direct internal XML text parsing via built-in ZIP stream extraction (`java.util.zip.ZipInputStream` on Android; `zipfile` in Python standard library on Windows)—zero external heavy dependencies or APK bloat.
   - **Legacy Office Binary (`doc`, `xls`, `ppt`)**: Streamlined OLE2 text scraping extracting clean UTF-16LE / ASCII text blocks.
-- Extracted text is tested locally to confirm whether readable textual content exists; documents with textual content are transmitted as binary base64 bytes along with text to Cloud AI (**Google Gemini 3.5 Flash Lite** as default primary API, with **Groq `openai/gpt-oss-20b`** when requested upon Gemini daily quota exhaustion) through the secure Cloudflare Worker proxy (`smartdoc-classifier`).
+- Extracted text is tested locally to confirm whether readable textual content exists; documents with textual content are transmitted as binary base64 bytes along with text to Cloud AI (**Google Gemini 3.5 Flash Lite** as default primary API, with **Groq `openai/gpt-oss-20b`** when requested upon Gemini daily quota exhaustion) through the secure Cloudflare Worker proxy (`smartdocmanager-api`).
 - Files lacking textual content (< 5 alphanumeric characters) are automatically removed from the document list.
 - Local heuristic rule classification fallback is completely eliminated—unprocessed documents remain safely in pending status for subsequent quota reset runs without risk of arbitrary misclassification.
 - Documents are assigned standardized, date-stamped filenames and organized **without ever altering or deleting original files on disk**.
@@ -63,44 +63,67 @@ _Android Native (Kotlin & Jetpack Compose) · Windows Desktop (Python & Streamli
 - **Zero Exposed AI Credentials**: Clients never store Gemini or Groq API keys. All provider keys live strictly in Cloudflare Worker encrypted secrets.
 - **Google OAuth Gate & Account Allowlist**: Clients authenticate using Google Sign-In (OAuth code + PKCE on Windows, Credential Manager on Android). The Cloudflare Worker verifies Google ID tokens and strictly enforces an email allowlist (`ALLOWED_GOOGLE_EMAILS = "csharma2212@gmail.com,*"`) before granting access to AI quotas.
 - **Content-Metadata-Only Classification**: Filenames are strictly excluded from category determination so prior inaccurate user renames never cause misclassification.
-- **Persistent External Metadata Storage Across Uninstalls**: Metadata is automatically persisted to public mobile storage (`Documents/SmartDocManager/smartdoc_metadata.json` or custom chosen folder) and SQLite on Windows so that re-installing the app preserves previous scan results. When loaded, files are cross-checked on disk, purging deleted items while skipping re-scans for existing unchanged documents.
+- **Secure Single-Location Non-Deletable Metadata Storage**: Document metadata is stored strictly in non-deletable internal app private storage (`context.filesDir/smartdoc_metadata_internal.json`), sandboxed by Android permissions so external cleaners, third-party file managers, or storage utilities can never touch or delete it. All legacy redundant write locations (public Documents folders and SharedPreferences backups) are automatically cleaned up and purged. Non-textual files (< 5 characters) are also saved here with `status = "NO_TEXT"` to filter them out in advance from future scans.
 - **Rich Document Metadata Extraction & Zero Static Lists**:
   - The backend AI models (Gemini & Groq) extract structured metadata per document, including Title, Issuer/Organization, Doctor Name, Patient Name, Hospital/Clinic, Lab Name, Test Name, Lessee Name, Lessor Name, Issued Date, Amount, and Document Identifiers.
   - Auto-suggestions ONLY trigger while the user types in the search field (empty search displays zero suggestions).
   - Auto-suggestion text is derived strictly from metadata returned by the API for scanned files—zero static hardcoded dictionary lists.
-- **Universal Date Matching**: Flexible date parser supports any date format (Day-Month-Year, Month-Day-Year, ISO 8601, and alphanumeric written formats) for issued and created dates.
-- **Safe Duplicate Relocation**:
-  - On **Android**, detected physical duplicate files (`status == "Duplicate"`) are moved to `Download/Duplicates/`.
-  - On **Windows**, duplicates are moved to a `Duplicates` folder created in the directory selected to scan (or parent directory if a single file was chosen).
-- **Pre-Backend Quota Optimization (Upfront Duplicate Relocation & No-Text Dropping)**: To aggressively preserve the 15 req/60 sec sliding window and daily free quota:
-  - **Upfront Duplicate Relocation**: Binary SHA-256 and content duplicates are identified locally and moved to the `Duplicates` folder without making cloud API requests.
-  - **No-Text Document Removal**: Documents lacking valid textual content (< 5 alphanumeric characters) are removed from the list locally without making backend API requests.
+- **Universal Date Matching & Search**: Clean search field searches processed files by name, category, and stored metadata. Date filter selection chips are removed from the UI for a clean interface.
+- **Automatic Duplicate Permanent Removal**:
+  - All duplicates are detected automatically via multi-tier hashing (binary SHA-256 and content text signatures) and permanently deleted from disk and metadata—no duplicate folders or manual delete buttons required.
+- **Pre-Backend Quota Optimization (Upfront Duplicate Removal & Pre-Filtered No-Text Dropping)**: To aggressively preserve the 15 req/60 sec sliding window and daily free quota:
+  - **Upfront Duplicate Removal**: Binary SHA-256 and content duplicates are identified and automatically deleted permanently from storage and metadata without making cloud API requests.
+  - **No-Text Document Filtering**: Documents lacking valid textual content (< 5 alphanumeric characters) are saved to `smartdoc_metadata_internal.json` with `status = "NO_TEXT"` to filter them out in advance from valid scanned or scannable candidates.
   - **Result**: Zero backend calls are wasted on duplicate or textless files; only unique documents with valid textual content consume AI quota.
 - **Quota Safeguard & Interactive Free-Tier Transition**: Default API is always Google Gemini 3.5 Flash Lite up to its full 1,500 daily requests. When exhausted, the user is prompted to switch to Groq (`openai/gpt-oss-20b`), which provides additional daily capacity. Unprocessed documents remain safely in pending state without arbitrary local heuristic classification, and automatically resume once the quota reset timestamp has passed.
-- **Strict 40-Character Maximum Standardized File Naming Convention**:
-  - Filenames are constructed deterministically (not generated by LLM token guessing) and strictly adhere to an absolute maximum limit of **40 characters** (including extension).
-  - **Nomenclature Structure**: `CAT_DocumentNameAbbrev_ddMMMyy.ext` (e.g. `FIN_IncomeTaxForm16_15Nov26.pdf`).
-  - **13 Standard Categorization Domains & 3-Letter Codes**:
-    * Identity (`IDN`)
-    * Education (`EDU`)
-    * Medical (`MED`)
-    * Finance (`FIN`)
-    * Work (`WRK`)
-    * Property (`PRO`)
-    * Business (`BIZ`)
-    * Legal (`LAW`)
-    * Transport (`TPT`)
-    * Travel (`TRV`)
-    * Insurance (`INS`)
-    * Utilities (`UTL`)
-    * Agriculture (`AGR`)
-    * *(Fallback for uncategorized documents: `OTH`)*
-  - **Length Budget & Word Abbreviation**:
-    * Category Prefix: 3 chars uppercase (`CAT`)
-    * Separators: 2 chars (`_` after category, `_` before date)
-    * Date: 7 chars in `ddMMMyy` format (e.g. `15Nov26`)
-    * Extension: 4-5 chars (e.g. `.pdf`, `.jpg`, `.jpeg`)
-    * Document Name: PascalCase, aggressively abbreviating common long terms (e.g. `Certificate` -> `Cert`, `Agreement` -> `Agrmt`, `Statement` -> `Stmt`, `Marksheet` -> `MrkSht`, `Discharge Summary` -> `DischSumm`, `Prescription` -> `MedicalRx`, `Registration` -> `Reg`, etc.) with strict character budget truncation so total file length never exceeds 40 characters.
+- **Standard & Special File Naming Conventions**:
+  - Filenames are constructed deterministically (not generated by LLM token guessing).
+  - **Date Preference**: Date of issue mentioned in document > Date of file created/updated. Date format is bracketed `[dd,MMM,yy]` (e.g. `[15,Nov,26]`).
+  - **In-Place Physical Renaming**: Renamed files are renamed at their existing location on disk (in-place) preserving their original parent directory—no transfer folders or external moves.
+  - **Special Naming Conventions**:
+    1. **Indian IDs in ideal format**:
+       * **PAN Card**: `PAN_<PAN No>_<Person Name>_[dd,MMM,yy].ext` (e.g. `PAN_ABCDE1234F_RahulSharma_[15,Nov,26].pdf`).
+       * **Passport**: `PASSPORT_<Passport no>_<Person Name>_[Valid Up To Date in dd,MMM,yy format].ext` (e.g. `PASSPORT_Z1234567_RahulSharma_[25,Dec,31].pdf`).
+       * **Voter ID**: `VOTERID_<EPIC No>_<Person Name>_[dd,MMM,yy].ext` (e.g. `VOTERID_ABC1234567_RahulSharma_[15,Nov,26].pdf`).
+       * **Aadhaar Card**: `AADHAAR_<Aadhaar No>_<Person Name>_[dd,MMM,yy].ext` (e.g. `AADHAAR_123456789012_RahulSharma_[15,Nov,26].pdf`).
+       * **Driving License**: `DRIVINGLIC_<DL No>_<Person Name>_[dd,MMM,yy].ext` (e.g. `DRIVINGLIC_DL1420110012345_RahulSharma_[15,Nov,26].pdf`).
+    2. **Doctor's Prescription**:
+       * `<HOSPITAL NAME IN SHORT>_<Doctor's Name>_<Patient's Name>_[Date on prescription in dd,MMM,yy format].ext`
+       * Examples: `Max_DrGupta_RahulSharma_[15,Nov,26].pdf`, `GangaRam_DrSharma_PriyaMehra_[10,Oct,25].jpg`, `Apollo_DrBatra_AmitKumar_[20,May,26].pdf`. Short hospital names include Max, Apollo, GangaRam, Jaypee, Fortis, Medanta, AIIMS, Manipal, Narayana, etc.
+    3. **Lab Reports**:
+       * `<LAB_NAME>_<Various tests in short like LFT, KFT, USG, etc>_[Date of report in dd,MMM,yy format].ext`
+       * Examples: `LalPath_LFT_KFT_[15,Nov,26].pdf`, `SRL_CBC_[12,Jan,26].pdf`, `Metropolis_USG_Lipid_[05,Mar,26].pdf`. Short lab names include LalPath, SRL, Metropolis, Thyrocare, Pathkind, ApolloDiag, MaxLab, etc. Test abbreviations include LFT, KFT, CBC, USG, Lipid, Thyroid, HbA1c, Sugar, Urine, MRI, CT, XRay, ECG, Biopsy, etc.
+  - **Standard Taxonomy Naming (All Other Documents & Fallback)**:
+    * Nomenclature: `CAT_DocumentNameAbbrev_[dd,MMM,yy].ext` (e.g. `FIN_IncomeTaxForm16_[15,Nov,26].pdf`, `EDU_Class10MrkSht_[15,Nov,26].pdf`, `PRO_RentAgrmt_[15,Nov,26].pdf`).
+    * Strictly adheres to an absolute maximum limit of **40 characters** (including extension).
+    * **13 Standard Categorization Domains & 3-Letter Codes**:
+      * Identity (`IDN`)
+      * Education (`EDU`)
+      * Medical (`MED`)
+      * Finance (`FIN`)
+      * Work (`WRK`)
+      * Property (`PRO`)
+      * Business (`BIZ`)
+      * Legal (`LAW`)
+      * Transport (`TPT`)
+      * Travel (`TRV`)
+      * Insurance (`INS`)
+      * Utilities (`UTL`)
+      * Agriculture (`AGR`)
+      * *(Fallback for uncategorized documents: `OTH`)*
+    * **Length Budget & Word Abbreviation**:
+      * Category Prefix: 3 chars uppercase (`CAT`)
+      * Separators: 2 chars (`_` after category, `_` before date)
+      * Date: 11 chars in bracketed `[dd,MMM,yy]` format (e.g. `[15,Nov,26]`)
+      * Extension: 4-5 chars (e.g. `.pdf`, `.jpg`, `.jpeg`)
+      * Document Name: PascalCase, aggressively abbreviating common long terms (e.g. `Certificate` -> `Cert`, `Agreement` -> `Agrmt`, `Statement` -> `Stmt`, `Marksheet` -> `MrkSht`, `Discharge Summary` -> `DischSumm`, `Registration` -> `Reg`, etc.) with strict character budget truncation so total file length never exceeds 40 characters.
+- **Streamlined, Modern & Clean UI**:
+  - **Header Bar**: Displays App Title + Quota Pill + Loading Spinner with `[Total Scanned / Total Eligible files]` (e.g. `[19/45]`).
+  - **3-Horizontal-Line Context Menu (`☰`)**: Positioned at top-right corner to Share selected files (up to 20 files), Rescan Storage, and Sign out.
+  - **Search Field**: Clean rounded search bar to filter processed files by name, category, and stored metadata.
+  - **Android Storage Scanning**: Complete storage is always selected to scan, but scanning only processes files that were not yet scanned.
+  - **Zero Separate Buttons**: No separate buttons for MoveTo, Share, or Delete—Move is replaced by in-place renaming, Delete by auto-deduplication, and Share is accessed via the 3-line menu.
+  - **Attractive Document Cards**: Material 3 cards with domain category badge colors, format chips, in-place rename inputs, and expandable payload/error inspectors.
 - **Smart Prompt & Domain-Specific Key Entity Metadata**:
   - The API prompts for Gemini and Groq do **NOT** ask the model to generate file names. Instead, the models return clean structured metadata: `category` (one of the 13 domains), `document_type` (specific document title), `issued_date` (DD-Mon-YYYY or null), `specifics`, and a dynamic domain-guided `metadata` dictionary.
   - Only relevant metadata actually found in the document is extracted (e.g., Medical: `doctor_name`, `patient_name`, `hospital_name`, `lab_name`, `test_name`; Property: `lessor_name`, `lessee_name`; Finance: `bank_name`, `account_number`, `amount`; General: `issuer_name`, `title`, etc.).
@@ -112,7 +135,7 @@ _Android Native (Kotlin & Jetpack Compose) · Windows Desktop (Python & Streamli
 
 ```text
                                 ┌────────────────────────────────────────────────────────┐
-                                │          Cloudflare Worker (smartdoc-classifier)       │
+                                │          Cloudflare Worker (smartdocmanager-api)       │
                                 │  • Validates Google ID tokens via tokeninfo            │
                                 │  • Enforces ALLOWED_GOOGLE_EMAILS                      │
                                 │  • Sliding Window Limiter: 15 req / 60 sec             │
@@ -183,7 +206,7 @@ SmartDocManagerFull/
 │   └── tests/                              # Windows unit test suite (77 passing tests)
 │
 ├── hosted-backend/                         # Serverless Backend
-│   └── cloudflare/                         # Cloudflare Worker API proxy (smartdoc-classifier)
+│   └── cloudflare/                         # Cloudflare Worker API proxy (smartdocmanager-api)
 │       ├── src/worker.mjs                  # Gemini/Groq proxy, token broker, token validation, limiter
 │       ├── test/                           # Worker unit tests (23 passing tests)
 │       ├── package.json                    # Node.js dependencies
@@ -240,7 +263,7 @@ Both Windows and Android read their public client configuration from [`shared-sp
 
 ```json
 {
-  "backend_url": "https://smartdoc-classifier.csharma2212.workers.dev",
+  "backend_url": "https://smartdocmanager-api.csharma2212.workers.dev",
   "google_desktop_client_id": "492541392963-up746ino0bjdhufq32g1cnq2tqqbqs8o.apps.googleusercontent.com",
   "google_web_client_id": "492541392963-b0mf650fohoas9m6a24fa32enrstjrr6.apps.googleusercontent.com"
 }
@@ -332,8 +355,8 @@ This section details the final completed features and end-to-end workflow of the
      - **Same Folder or Rescan with Pending Documents**: If documents are pending and the user taps "Rescan" or selects the same folder, already processed document cards are **never removed or cleared** from the list. If the active API quota is utilized, the quota notice dialog appears every time without clearing completed cards so the user can inspect existing files.
      - **Different Folder Selection**: If the user selects a *different* folder while the current folder has pending documents, the previous list is cleanly cleared and a fresh list is populated for the newly selected target directory.
 4. **Hidden Cloudflare Keepalive WebView (Android & Desktop)**:
-   - To prevent Cloudflare connection failures when the browser tab is closed, both the Android Native app and Windows Desktop app embed a hidden webview/iframe connecting to the Cloudflare Worker health endpoint (`https://smartdoc-classifier.csharma2212.workers.dev/health`) with Google login credentials/session cookies.
-   - The hidden webview automatically refreshes every 10 minutes while the applications are in use, maintaining an active serverless session seamlessly in the background without affecting the user interface.
+   - To prevent Cloudflare connection drops and edge cold-starts, both the Android Native app and Windows Desktop app embed a hidden webview/iframe connecting to the Cloudflare Worker health endpoint (`https://smartdocmanager-api.csharma2212.workers.dev/health`) with Google login credentials/session cookies.
+   - The hidden webview automatically triggers an immediate pre-warm request whenever scanning begins, maintains an active 30-second heartbeat while scanning/processing is active, and refreshes every 10 minutes when idle in the background without affecting the user interface.
 5. **Display Area Fit & Inset Padding**:
    - Status bar inset padding ensures the app title and controls never overlap with the mobile notch or notification bar.
    - Extra bottom padding (`80.dp`) ensures all content is fully visible when scrolled to the end.
@@ -343,6 +366,12 @@ This section details the final completed features and end-to-end workflow of the
    - Each individual card reflects its own real-time status via a dedicated badge: `⚡ Processing...` with an animated mini progress indicator if currently undergoing AI classification, `⏳ Pending` if waiting in the queue, its category pill when classified, or `⚠️ Error` if processing failed.
    - Dedicated, permanently visible expand chevrons on each card allow instant inspection of AI request payloads and responses at any time.
    - The Search Bar and Universal Date Filter remain permanently accessible whenever documents exist in the library, allowing users to search previously scanned documents without waiting for background scans to complete.
+7. **Dual-AI Service Verification (Gemini & Groq 3 Attempts Each), Safe Queue Halt & Copyable Error Conclusion**:
+   - **Dual-Service 3-Attempt Check**: Before pausing the processing queue, the system automatically checks **both AI services (Google Gemini 3.5 Flash Lite and Groq openai/gpt-oss-20b) up to 3 times each** with progressive retry intervals/time gaps (2s, 4s). If whichever service is checked first fails 3 times continuously or hits quota, the system seamlessly attempts the alternative service up to 3 times.
+   - **Automatic Fallback Processing**: If either Gemini or Groq succeeds on any of its attempts, the document is classified using that available service, and queue processing continues without interruption.
+   - **Safe Queue Halt**: Only if **both AI services continuously fail 3 times each** (total 6 attempts with intervals) or both quotas are exhausted does processing immediately halt and pause the queue to protect quota and prevent burning through pending files.
+   - **Modal Error Dialog with Valid Conclusion**: A dedicated dialog pops up displaying the failing file, providers tested (`Google Gemini & Groq (3 attempts each)`), attempt-by-attempt diagnostic logs for both providers, and a synthesized plain-English **Valid Conclusion**.
+   - **One-Tap Clipboard Copy**: Both the modal failure dialog and the card's expanded diagnostic inspector feature a **`📋 Copy Error & Reason`** button that copies the complete multi-service error report and diagnostic details to the system clipboard with toast confirmation. Users can easily **Retry File** or **Close**.
 
 ---
 
@@ -408,7 +437,7 @@ This section details the final completed features and end-to-end workflow of the
    - **Red-Colored Delete Action Button / Icon**: A dedicated red-colored button (`🗑️ (${count})`) is positioned in the action bar alongside Move and Share. It is disabled by default and becomes brightly enabled in alert red (`MaterialTheme.colorScheme.error`) whenever one or more cards are selected.
    - **Safety Confirmation Dialog**: Tapping the red Delete icon opens an explicit confirmation dialog with the prominent message: *"Selected items will be permanently deleted."* and details the count of files to be removed, offering **Delete Permanently** (Confirm) and **Cancel** options.
    - **Physical File Deletion**: Upon user confirmation, the selected physical files are permanently deleted from internal device storage or SD cards (`File.delete()` for direct files or `DocumentFile.delete()` / `ContentResolver.delete()` for content URIs).
-   - **Real-Time App Storage Synchronization**: The deleted items are immediately purged from both in-memory state (`items`) and the app's persistent external storage metadata (`PersistentMetadataManager`), updating `smartdoc_metadata.json` so the app's inventory accurately reflects the deletion without requiring a re-scan. Selection is cleared automatically.
+   - **Real-Time App Storage Synchronization**: The deleted items are immediately purged from both in-memory state (`items`) and the app's internal persistent storage metadata (`PersistentMetadataManager`), updating `smartdoc_metadata.json` so the app's inventory accurately reflects the deletion without requiring a re-scan. Selection is cleared automatically.
 8. **Select All / Deselect All One-Tap Control**:
    - A dedicated toggle control at the top of the card list allows users to switch between selecting all visible cards or deselecting all cards with a single tap.
 9. **Duplicate Exclusion from Card View**:
@@ -416,20 +445,27 @@ This section details the final completed features and end-to-end workflow of the
 
 ---
 
-### 5.7 Persistent External Metadata Storage Across App Re-Installations (New Storage Persistence Feature)
+### 5.7 Secure Single-Location Internal Metadata Storage & Uninstall Clean-Wipe Guarantee
 
-1. **Preserving Metadata Across App Uninstallation**:
-   - To prevent losing processed metadata when the user uninstalls and re-installs the app, metadata is persisted outside the app's private sandbox in public mobile storage.
-   - **Default Location**: `Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)/SmartDocManager/smartdoc_metadata.json`.
-   - **Custom Location Option**: Users can choose a custom storage location or folder (via SAF directory picker `ACTION_OPEN_DOCUMENT_TREE`).
-2. **Automatic Post-Scan Sync**:
-   - After every scan and classification cycle, the latest metadata (categories, virtual proposed names, extracted text, dates, hashes, and justifications) is automatically written to this external persistent JSON file.
-3. **Remembers Chosen Location**:
-   - The application remembers the previously selected location and prompts or auto-syncs to it seamlessly on subsequent launches.
-4. **Disk Cross-Check & Verification on Launch / Re-Install**:
-   - When loading previously saved metadata after a fresh install or re-launch, the application cross-checks whether each recorded file still exists on device storage (`File.exists()` / MediaStore URI check).
-   - If a file was deleted or moved, it is removed from the metadata.
-   - If files still exist, their classification, proposed names, and metadata are restored immediately, **completely eliminating the need to re-scan or re-process existing documents**.
+1. **Single Canonical Storage in Non-Deletable Internal App Memory**:
+   - Scanned document metadata is stored strictly in non-deletable internal app private storage (`context.filesDir/smartdoc_metadata_internal.json`).
+   - Sandboxed by Android operating system permissions (`/data/user/0/com.smartdoc.poc/files/`), making it completely inaccessible to external cleaner utilities, third-party file managers, and junk-clearing apps.
+2. **Uninstall Auto-Wipe & Fresh Install Reset**:
+   - `AndroidManifest.xml` explicitly sets `android:allowBackup="false"`, `android:hasFragileUserData="false"`, and `android:fullBackupContent="false"`.
+   - When the user uninstalls the app, Android OS completely deletes `/data/user/0/com.smartdoc.poc/` (including all metadata and preferences). No data is restored from cloud backups.
+   - When the app is re-installed and run, it starts from a completely pristine state, showing the entire queue of discovered files and documents lined up for processing as if running for the first time.
+3. **Rejected Non-Textual Files Manifest Tracking**:
+   - Files with non-textual content (< 5 alphanumeric characters) are filtered out during OCR / text extraction.
+   - An entry is immediately recorded in `smartdoc_metadata_internal.json` with `status = "REJECTED_NON_TEXTUAL"`, and the file is dropped from the active queue.
+   - On subsequent scans, these rejected files are pre-filtered in advance so they never participate in the processing queue again.
+4. **Per-File Processing Starting with Gemini**:
+   - For every document in the queue, processing strictly starts with Google Gemini 3.5 Flash Lite.
+   - Gemini is attempted 3 times with retry intervals; if it fails 3 times, the system falls back to Groq (attempted 3 times with retry intervals).
+   - Once a document is classified and named, processing moves to the next document in the queue, which once again starts with Gemini.
+   - If both services fail 3 times each continuously, processing halts immediately with a copyable error diagnostic report.
+5. **Zero Redundant Writes & Purging of Legacy Locations**:
+   - Deletes any legacy external public `Documents/SmartDocManager/` files and folders on launch so that external storage is completely clean and never stores metadata traces.
+   - All previously scanned files that exist on disk are preserved permanently in internal app memory. Unchanged files skip cloud classification entirely (consuming zero AI quota).
 
 ---
 
@@ -588,11 +624,11 @@ cd android; .\gradlew.bat testDebugUnitTest
 
 ---
 
-## 7. Cloudflare Worker Deployment & Free API Quotas (smartdoc-classifier)
+## 7. Cloudflare Worker Deployment & Free API Quotas (smartdocmanager-api)
 
 ### 7.1 Deploy Worker
 
-Configure and deploy the Cloudflare Worker serverless proxy (`smartdoc-classifier`):
+Configure and deploy the Cloudflare Worker serverless proxy (`smartdocmanager-api`):
 
 ```powershell
 Push-Location hosted-backend/cloudflare
@@ -606,7 +642,7 @@ Pop-Location
 
 ### 7.2 Cloudflare Dashboard Configuration
 
-Under **Workers & Pages → smartdoc-classifier → Settings → Variables and Secrets**, configure:
+Under **Workers & Pages → smartdocmanager-api → Settings → Variables and Secrets**, configure:
 
 | Variable / Secret              | Type                  | Configured Value in `wrangler.toml`                                                                                                                 |
 | ------------------------------ | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -731,14 +767,14 @@ diagnostics/build-session.log
 To recreate this entire project from scratch with the exact same architecture, automated setup, Windows desktop app window, Android self-signing, SHA-1 extraction, and non-destructive virtual management, provide the following prompt to an AI coding assistant:
 
 ```markdown
-Recreate the complete, production-ready "SmartDocManager" project: a cross-platform intelligent document classification, organization, and virtual management system consisting of an Android Native app (Kotlin/Jetpack Compose), a Windows Desktop app (Python/Streamlit with dedicated App Mode), and a serverless proxy backend (Cloudflare Worker named `smartdoc-classifier` at `https://smartdoc-classifier.csharma2212.workers.dev`).
+Recreate the complete, production-ready "SmartDocManager" project: a cross-platform intelligent document classification, organization, and virtual management system consisting of an Android Native app (Kotlin/Jetpack Compose), a Windows Desktop app (Python/Streamlit with dedicated App Mode), and a serverless proxy backend (Cloudflare Worker named `smartdocmanager-api` at `https://smartdocmanager-api.csharma2212.workers.dev`).
 
 ### 1. Architectural Foundation, Document Bytes Transmission & Free AI:
 
 - Document Bytes Transmission:
   - Local text extraction (OCR / PDF / Office parser) functions strictly as a pre-check gate on-device to test if a document contains textual content (`len(cleanText) >= 5`).
   - If no textual content exists, the file is automatically removed from the list and not processed.
-  - If text exists, document binary bytes (base64 `file_data` + `mime_type`) along with extracted text are transmitted to the secure Cloudflare Worker serverless proxy (`smartdoc-classifier`) for multimodal AI classification and naming proposal.
+  - If text exists, document binary bytes (base64 `file_data` + `mime_type`) along with extracted text are transmitted to the secure Cloudflare Worker serverless proxy (`smartdocmanager-api`) for multimodal AI classification and naming proposal.
 - Supported Document Formats:
   - PDFs, Images, Office Docs, Spreadsheets, Presentations, and Text: `.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.docx`, `.xlsx`, `.pptx`, `.doc`, `.xls`, `.ppt`, `.txt`.
 - Client-Side Rate Limiter & Dual-API Free Quotas:
@@ -809,13 +845,14 @@ Recreate the complete, production-ready "SmartDocManager" project: a cross-platf
     - Group 1 (Left Column): Vertically arranged with active folder (`📁 Entire Device` or `📁 <FolderName>`) on top and `[processed / total]` status count at the bottom.
     - Group 2 (Remaining width, `weight(1f)`, extra left padding): Equispaced icons (`SpaceEvenly`): Folder picker (`📁`), Rescan (`🔄`), Play/Pause (`⏸️`/`▶️`), and Filter funnel (`ic_filter.png`).
   - Rescan Popup: Dedicated dialog featuring exclusively 2 buttons: `1. Merge With EarlierScans` and `2. Fresh Scan` (never prompts for folder selection).
-  - Hidden Keepalive WebView: Embedded background WebView / iframe refreshing Cloudflare health endpoint every 10 minutes to maintain serverless connectivity.
+  - Hidden Keepalive WebView: Embedded background WebView / iframe pre-warming and pulsing Cloudflare health endpoint every 30 seconds while scanning and every 10 minutes when idle to maintain serverless connectivity.
 - Post-Scan Card-Based Layout, Inline Editing, Multi-Document Sharing, Moving & Permanent Deletion:
   - Clutter-Free Card-Based UI: Once processing completes, transitions from the table to an uncluttered `ElevatedCard` list.
   - Clickable Name Link: Original file name rendered as an underlined, clickable link opening the physical document in the system viewer.
   - In-line Virtual Name Editing: Proposed name shown in an `OutlinedTextField`; user edits save automatically on blur / focus loss.
   - Dedicated Permanent Controls: Left selection checkbox and right expand icon (`ic_dropdown`) permanently visible on each card (no secret gestures).
-  - Expandable 3-Tier AI Diagnostic Inspector: Tapping expand displays a complete 3-tier inspection panel (Tier 1: Phone request & OCR text snippet, Tier 2: Cloudflare gateway status & rate limiting, Tier 3: AI execution details or exact Gemini failure diagnostic including Google HTTP error code, status, and server error message, plus on-device fallback reasoning).
+  - Expandable 3-Tier AI Diagnostic Inspector: Tapping expand displays a complete 3-tier inspection panel (Tier 1: Phone request & OCR text snippet, Tier 2: Cloudflare gateway status & rate limiting, Tier 3: AI execution details or exact Gemini failure diagnostic including Google HTTP error code, status, and server error message, plus on-device fallback reasoning). Features a dedicated `📋 Copy Error & Reason` button on errors.
+  - 3-Attempt AI Failure Retry & Safe Queue Halt: Automatic 3 attempts with retry intervals upon Gemini/Groq failures; halts queue immediately on 3rd failure and presents modal dialog with valid conclusion and one-tap clipboard copy button.
   - Universal Sharing: Selecting cards enables Share (`📤 Share (${count})`) opening the Android share sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) with virtual file names.
   - 20-File Export Limit & Notice: Share button disabled when 0 or > 20 cards are selected; displays clean notice *"At a time only 20 files can be exported."* (no intrusive Max 20 badge in button bar).
   - Atomic Multi-Document Moving with Custom Folder Creation: A dedicated Move button (`📦 Move (${count})`) is positioned beside the Share button, enabled when cards are selected. Tapping Move defaults the target destination to `/storage/emulated/0/Download/SmartDocsTransferd/[Date +_+ Time stamp]` (format `DDMMYY_hh:mm:ss`), automatically created if not present. Allows one-tap immediate move with "Move Now" or custom folder selection via SAF. The operation atomically moves selected physical documents to the destination under their virtual names, updates file created/updated date stamps to the extracted date, updates the app's persistent storage metadata (`PersistentMetadataManager`), and rolls back completely if any failure occurs. Moved files in `SmartDocsTransferd` are excluded from subsequent scans.
@@ -829,11 +866,10 @@ Recreate the complete, production-ready "SmartDocManager" project: a cross-platf
   - Universal Date Parser: Accepts any date format (Day-Month-Year, Month-Day-Year, ISO 8601, and written alphanumeric formats like `1 May 2026`, `May 1 2026`, `2026-05-01`).
   - Substring & word matching across all metadata fields.
   - Interactive live search auto-suggestions dropdown sourced 100% from actual scanned document metadata (zero static keyword lists; suggestions are only displayed while typing in the search bar).
-- Persistent External Metadata Storage Across Uninstalls:
-  - Persists scan metadata JSON to public mobile storage (`Documents/SmartDocManager/smartdoc_metadata.json` or custom chosen folder via SAF tree picker).
-  - Automatically updates latest metadata after every scan.
-  - Remembers chosen location.
-  - On launch/re-install, cross-checks files against device storage, purging missing items and restoring valid metadata to skip re-scanning.
+- Secure Single-Location Internal Metadata Storage (Non-Deletable & Zero Redundancy):
+  - Persists scan metadata JSON strictly to non-deletable internal app private storage (`context.filesDir/smartdoc_metadata.json`), protected by Android sandbox permissions from third-party cleaners and file managers.
+  - Automatically migrates existing records and permanently deletes legacy redundant locations (clears SharedPreferences `smartdoc_library` cache, deletes public `Documents/SmartDocManager/smartdoc_metadata.json`, and cleans up empty folders).
+  - Skips re-scanning for unchanged documents via SHA-256 binary hash checks, consuming zero AI quota on subsequent scans.
 - External File Store & Storage Access Framework (SAF) Provider (Points ##8.2 – ##8.5):
   - Registers intent filters for `ACTION_GET_CONTENT`, `ACTION_OPEN_DOCUMENT`, and `ACTION_PICK` in `AndroidManifest.xml`.
   - Implements `SmartDocumentsProvider` (`android.content.action.DOCUMENTS_PROVIDER`) so SmartDocManager appears directly in the system Files / SAF root sidebar alongside Google Drive, Downloads, and Gallery.

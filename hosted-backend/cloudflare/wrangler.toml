@@ -1,4 +1,4 @@
-name = "smartdoc-classifier"
+name = "smartdocmanager-api"
 main = "src/worker.mjs"
 compatibility_date = "2025-06-01"
 
