@@ -1,0 +1,53 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Backing Shadow Sheet -->
+    <path
+        android:fillColor="#203E76"
+        android:pathData="M28,35 C28,32 30,30 33,30 L63,30 L77,43 L77,78 C77,81 75,83 72,83 L33,83 C30,83 28,81 28,78 Z" />
+    <!-- Secondary Blue Sheet -->
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M25,31 C25,28 27,26 30,26 L58,26 L72,40 L72,74 C72,77 70,79 67,79 L30,79 C27,79 25,77 25,74 Z" />
+    <!-- Outer Document Border -->
+    <path
+        android:fillColor="#BFDBFE"
+        android:pathData="M30,25 C30,22 32,21 35,21 L61,21 L79,39 L79,80 C79,83 77,86 74,86 L35,86 C32,86 30,83 30,80 Z" />
+    <!-- Primary White Document Body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,25 L60,25 L75,40 L75,78 C75,80 74,82 72,82 L37,82 C35,82 34,80 34,78 Z" />
+    <!-- Dog-Ear Fold -->
+    <path
+        android:fillColor="#93C5FD"
+        android:pathData="M60,25 L60,36 C60,39 62,40 65,40 L75,40 Z" />
+    <!-- Header Line -->
+    <path
+        android:fillColor="#DCEBFF"
+        android:pathData="M39,34 L53,34 L53,37 L39,37 Z" />
+    <!-- Inner Folder Base -->
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M40,48 C40,46 41,45 43,45 L50,45 L53,48 L66,48 C68,48 69,49 69,51 L69,65 C69,67 68,68 66,68 L43,68 C41,68 40,67 40,65 Z" />
+    <!-- Inner Folder Tab -->
+    <path
+        android:fillColor="#60A5FA"
+        android:pathData="M42,53 C42,52 43,51 45,51 L66,51 C67,51 68,52 68,53 L66,63 C66,65 65,66 63,66 L44,66 C43,66 42,65 42,63 Z" />
+    <!-- Primary Emerald Neural Sparkle -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M60,39 L61.5,43 L65.5,44.5 L61.5,46 L60,50 L58.5,46 L54.5,44.5 L58.5,43 Z" />
+    <!-- Secondary Mint Sparkle -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M67,42 L67.7,44 L69.7,44.7 L67.7,45.4 L67,47.4 L66.3,45.4 L64.3,44.7 L66.3,44 Z" />
+    <!-- Bottom Content Placeholder Lines -->
+    <path
+        android:fillColor="#93C5FD"
+        android:pathData="M39,73 L55,73 L55,76 L39,76 Z" />
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M58,73 L69,73 L69,76 L58,76 Z" />
+</vector>
