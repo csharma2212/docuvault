@@ -4,6 +4,7 @@ import com.docuvault.app.data.dedup.Sha256Deduplicator
 import com.docuvault.app.data.remote.GeminiApiKeyStore
 import com.docuvault.app.data.remote.GeminiNamingClient
 import com.docuvault.app.data.remote.WebDocumentStructureLookup
+import com.docuvault.app.data.storage.ProcessingStateStore
 import com.docuvault.app.domain.model.DocumentCategory
 import com.docuvault.app.domain.model.DocumentEntity
 import com.docuvault.app.domain.model.ProcessingProgress
@@ -282,5 +283,33 @@ class DocuVaultUnitTest {
         val f2 = tempFolder.newFile("b.txt").apply { writeText("identical content") }
         val f3 = tempFolder.newFile("c.txt").apply { writeText("different content") }
         assertEquals(1, Sha256Deduplicator.findDuplicates(listOf(f1, f2, f3)).size)
+    }
+
+    @Test
+    fun geminiPrompt_reflectsContentIntention_andQuotaDetectionWorks() {
+        val prompt = GeminiNamingClient.buildPrompt(
+            extractedText = "Sample medical lab report for Chandan Sharma dated 03 Aug 2025",
+            originalFileName = "IMG_1234.pdf",
+            localCandidate = "Chandan_LabReport_03Aug25"
+        )
+        assertTrue(prompt.contains("MAIN INTENTION"))
+        assertTrue(prompt.contains("accurately reflect the actual contents"))
+
+        assertTrue(GeminiNamingClient.isQuotaExhaustedResponse(429, ""))
+        assertTrue(GeminiNamingClient.isQuotaExhaustedResponse(403, """{"error":{"status":"RESOURCE_EXHAUSTED"}}"""))
+        assertTrue(GeminiNamingClient.isQuotaExhaustedResponse(403, "Quota exceeded for quota metric"))
+        assertFalse(GeminiNamingClient.isQuotaExhaustedResponse(400, "Bad request"))
+        assertFalse(GeminiNamingClient.isQuotaExhaustedResponse(403, "API key invalid"))
+    }
+
+    @Test
+    fun processingStateStore_parsesTriStateAndLegacyBooleans() {
+        assertEquals(ProcessingStateStore.STATE_API, ProcessingStateStore.parseProcessedState("API"))
+        assertEquals(ProcessingStateStore.STATE_API, ProcessingStateStore.parseProcessedState("Gemini"))
+        assertEquals(ProcessingStateStore.STATE_LOCAL, ProcessingStateStore.parseProcessedState("LOCAL"))
+        assertEquals(ProcessingStateStore.STATE_UNPROCESSED, ProcessingStateStore.parseProcessedState("UNPROCESSED"))
+        assertEquals(ProcessingStateStore.STATE_LOCAL, ProcessingStateStore.parseProcessedState(true, "Local"))
+        assertEquals(ProcessingStateStore.STATE_API, ProcessingStateStore.parseProcessedState(true, "API"))
+        assertEquals(ProcessingStateStore.STATE_UNPROCESSED, ProcessingStateStore.parseProcessedState(false, null))
     }
 }

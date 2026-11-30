@@ -18,8 +18,15 @@ data class GeminiNamingResult(
     val reason: String
 )
 
+data class GeminiNamingCallResult(
+    val naming: GeminiNamingResult?,
+    val promptSent: String,
+    val rawResponse: String,
+    val isQuotaExhausted: Boolean = false
+)
+
 /**
- * Calls Google AI Studio (Gemini 2.5 Flash) using the user's own free-tier API key
+ * Calls Google AI Studio (Gemini) using the user's own free-tier API key
  * to extract structured document metadata and choose an optimal filename.
  */
 object GeminiNamingClient {
@@ -27,21 +34,15 @@ object GeminiNamingClient {
     private const val MODEL_URL =
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
 
-    suspend fun suggestFilename(
-        apiKey: String,
+    internal fun buildPrompt(
         extractedText: String,
         originalFileName: String,
         localCandidate: String
-    ): GeminiNamingResult? = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) return@withContext null
+    ): String {
         val summarySent = extractedText.take(3000)
-        Log.d(
-            "GeminiNaming",
-            "SUMMARY [$originalFileName] (${summarySent.length} chars): ${summarySent.take(300).replace('\n', ' ')}"
-        )
-
-        val prompt = buildString {
+        return buildString {
             appendLine("You are a document naming assistant for an Android file organizer.")
+            appendLine("MAIN INTENTION: The generated filename MUST accurately reflect the actual contents of the document (its true subject/person/object, issuing organization/agency/clinic, specific document type, and key date), rather than generic words or the old filename.")
             appendLine("Analyze the extracted text and return JSON with keys: suggested_name, category, sub_type, reason.")
             appendLine("Naming convention (NO file extension, underscore _ between PascalCase tokens):")
             appendLine("Template: <PersonFirstNameOrObject>_<ShortIssuerOrClinic>_<ShortDocType>_<DDMMMYY>")
@@ -57,6 +58,55 @@ object GeminiNamingClient {
             appendLine("Extracted document text (English/Hindi):")
             appendLine(summarySent)
         }
+    }
+
+    internal fun isQuotaExhaustedResponse(httpCode: Int, errorBody: String): Boolean {
+        if (httpCode == 429) return true
+        if (httpCode == 403 && (errorBody.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                errorBody.contains("quota", ignoreCase = true))
+        ) {
+            return true
+        }
+        return false
+    }
+
+    suspend fun suggestFilename(
+        apiKey: String,
+        extractedText: String,
+        originalFileName: String,
+        localCandidate: String
+    ): GeminiNamingResult? = suggestFilenameWithTrace(
+        apiKey = apiKey,
+        extractedText = extractedText,
+        originalFileName = originalFileName,
+        localCandidate = localCandidate
+    ).naming
+
+    suspend fun suggestFilenameWithTrace(
+        apiKey: String,
+        extractedText: String,
+        originalFileName: String,
+        localCandidate: String
+    ): GeminiNamingCallResult = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            return@withContext GeminiNamingCallResult(
+                naming = null,
+                promptSent = "",
+                rawResponse = "No API key configured.",
+                isQuotaExhausted = false
+            )
+        }
+        val summarySent = extractedText.take(3000)
+        Log.d(
+            "GeminiNaming",
+            "SUMMARY [$originalFileName] (${summarySent.length} chars): ${summarySent.take(300).replace('\n', ' ')}"
+        )
+
+        val prompt = buildPrompt(
+            extractedText = extractedText,
+            originalFileName = originalFileName,
+            localCandidate = localCandidate
+        )
 
         val body = JSONObject().apply {
             put(
@@ -77,6 +127,8 @@ object GeminiNamingClient {
         }
 
         val backoffMs = listOf(4000L, 8000L)
+        var lastError = "No response"
+        var lastQuotaExhausted = false
         for (attempt in 0..backoffMs.size) {
             try {
                 val url = URL("$MODEL_URL?key=${apiKey.trim()}")
@@ -94,27 +146,50 @@ object GeminiNamingClient {
                 if (code in 200..299) {
                     val responseText = conn.inputStream.bufferedReader().use { it.readText() }
                     Log.d("GeminiNaming", "RESPONSE [$originalFileName]: ${responseText.take(500).replace('\n', ' ')}")
-                    return@withContext parseGeminiResponse(responseText)
+                    return@withContext GeminiNamingCallResult(
+                        naming = parseGeminiResponse(responseText),
+                        promptSent = prompt,
+                        rawResponse = responseText,
+                        isQuotaExhausted = false
+                    )
                 }
 
                 val errBody = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                lastError = "HTTP $code: $errBody"
+                lastQuotaExhausted = isQuotaExhaustedResponse(code, errBody)
                 Log.w("GeminiNaming", "ERROR [$originalFileName] HTTP $code (attempt ${attempt + 1}): ${errBody.take(300)}")
 
                 if ((code == 429 || code == 503) && attempt < backoffMs.size) {
                     delay(backoffMs[attempt])
                     continue
                 }
-                return@withContext null
+                return@withContext GeminiNamingCallResult(
+                    naming = null,
+                    promptSent = prompt,
+                    rawResponse = lastError,
+                    isQuotaExhausted = lastQuotaExhausted
+                )
             } catch (e: Exception) {
+                lastError = "Exception: ${e.message}"
                 Log.e("GeminiNaming", "EXCEPTION [$originalFileName] (attempt ${attempt + 1}): ${e.message}")
                 if (attempt < backoffMs.size) {
                     delay(backoffMs[attempt])
                     continue
                 }
-                return@withContext null
+                return@withContext GeminiNamingCallResult(
+                    naming = null,
+                    promptSent = prompt,
+                    rawResponse = lastError,
+                    isQuotaExhausted = lastQuotaExhausted
+                )
             }
         }
-        return@withContext null
+        return@withContext GeminiNamingCallResult(
+            naming = null,
+            promptSent = prompt,
+            rawResponse = lastError,
+            isQuotaExhausted = lastQuotaExhausted
+        )
     }
 
     internal fun parseGeminiResponse(rawResponse: String): GeminiNamingResult? {

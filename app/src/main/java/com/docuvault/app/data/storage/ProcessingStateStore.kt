@@ -1,0 +1,138 @@
+package com.docuvault.app.data.storage
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Thread-safe SharedPreferences store for document processing states, summaries,
+ * invalid paths, and reverted paths shared between UI ViewModel and background workers.
+ */
+object ProcessingStateStore {
+
+    const val PREFS_NAME = "docuvault_state_prefs"
+    const val KEY_PROCESSED_STATUS_MAP = "processed_status_map"
+    const val KEY_FILE_SUMMARIES = "file_summaries"
+    const val KEY_INVALID_PATHS = "invalid_paths"
+    const val KEY_REVERTED_PATHS = "reverted_paths"
+
+    const val STATE_UNPROCESSED = "UNPROCESSED"
+    const val STATE_LOCAL = "LOCAL"
+    const val STATE_API = "API"
+
+    private val lock = Any()
+
+    data class Snapshot(
+        val processedStatusMap: MutableMap<String, String> = mutableMapOf(),
+        val fileSummariesMap: MutableMap<String, JSONObject> = mutableMapOf(),
+        val invalidPaths: MutableSet<String> = mutableSetOf(),
+        val revertedPaths: MutableSet<String> = mutableSetOf()
+    )
+
+    fun fileStorageKey(file: File): String =
+        "${file.parentFile?.absolutePath.orEmpty()}|${file.length()}|${file.lastModified()}"
+
+    internal fun parseProcessedState(rawValue: Any?, summarySource: String? = null): String {
+        return when (rawValue) {
+            is String -> when {
+                rawValue.equals(STATE_API, ignoreCase = true) ||
+                    rawValue.equals("Gemini", ignoreCase = true) -> STATE_API
+                rawValue.equals(STATE_LOCAL, ignoreCase = true) -> STATE_LOCAL
+                rawValue.equals("true", ignoreCase = true) -> {
+                    if (summarySource.equals("API", ignoreCase = true) ||
+                        summarySource.equals("Gemini", ignoreCase = true)
+                    ) STATE_API else STATE_LOCAL
+                }
+                else -> STATE_UNPROCESSED
+            }
+            is Boolean -> if (rawValue) {
+                if (summarySource.equals("API", ignoreCase = true) ||
+                    summarySource.equals("Gemini", ignoreCase = true)
+                ) STATE_API else STATE_LOCAL
+            } else {
+                STATE_UNPROCESSED
+            }
+            else -> STATE_UNPROCESSED
+        }
+    }
+
+    fun load(context: Context): Snapshot = synchronized(lock) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val snapshot = Snapshot()
+
+        val rawSummaries = prefs.getString(KEY_FILE_SUMMARIES, null)
+        if (!rawSummaries.isNullOrBlank()) {
+            runCatching {
+                val json = JSONObject(rawSummaries)
+                json.keys().forEach { key ->
+                    json.optJSONObject(key)?.let { snapshot.fileSummariesMap[key] = it }
+                }
+            }
+        }
+
+        val summariesByDir = snapshot.fileSummariesMap.entries.associate { (path, obj) ->
+            File(path).parentFile?.absolutePath.orEmpty() to obj.optString("source", "")
+        }
+
+        val rawMap = prefs.getString(KEY_PROCESSED_STATUS_MAP, null)
+        if (!rawMap.isNullOrBlank()) {
+            runCatching {
+                val json = JSONObject(rawMap)
+                json.keys().forEach { key ->
+                    val dir = key.substringBefore('|')
+                    val state = parseProcessedState(json.opt(key), summariesByDir[dir])
+                    if (state != STATE_UNPROCESSED) {
+                        snapshot.processedStatusMap[key] = state
+                    }
+                }
+            }
+        }
+
+        snapshot.invalidPaths.addAll(prefs.getStringSet(KEY_INVALID_PATHS, emptySet()) ?: emptySet())
+        snapshot.revertedPaths.addAll(prefs.getStringSet(KEY_REVERTED_PATHS, emptySet()) ?: emptySet())
+        return snapshot
+    }
+
+    fun save(context: Context, snapshot: Snapshot) = synchronized(lock) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val statusJson = JSONObject()
+        snapshot.processedStatusMap.forEach { (k, v) ->
+            if (v != STATE_UNPROCESSED) {
+                statusJson.put(k, v)
+            }
+        }
+        val summariesJson = JSONObject()
+        snapshot.fileSummariesMap.forEach { (k, v) -> summariesJson.put(k, v) }
+
+        prefs.edit()
+            .putString(KEY_PROCESSED_STATUS_MAP, statusJson.toString())
+            .putString(KEY_FILE_SUMMARIES, summariesJson.toString())
+            .putStringSet(KEY_INVALID_PATHS, snapshot.invalidPaths.toSet())
+            .putStringSet(KEY_REVERTED_PATHS, snapshot.revertedPaths.toSet())
+            .apply()
+    }
+
+    fun recordFileSummary(
+        snapshot: Snapshot,
+        originalName: String,
+        oldPath: String?,
+        finalFile: File,
+        source: String,
+        extractedText: String,
+        apiPrompt: String? = null,
+        apiResponse: String? = null
+    ) {
+        if (!oldPath.isNullOrBlank() && oldPath != finalFile.absolutePath) {
+            snapshot.fileSummariesMap.remove(oldPath)
+        }
+        val entry = JSONObject().apply {
+            put("originalName", originalName)
+            put("renamedName", finalFile.name)
+            put("source", source)
+            put("summary", extractedText.replace(Regex("\\s+"), " ").trim().take(400))
+            if (!apiPrompt.isNullOrBlank()) put("apiPrompt", apiPrompt)
+            if (!apiResponse.isNullOrBlank()) put("apiResponse", apiResponse)
+        }
+        snapshot.fileSummariesMap[finalFile.absolutePath] = entry
+    }
+}

@@ -31,7 +31,10 @@ data class DocumentEntity(
     val sizeBytes: Long,
     val lastModifiedMs: Long,
     val sha256: String? = null,
-    val isRenamed: Boolean = false
+    val isRenamed: Boolean = false,
+    val processingSource: String = "Local",
+    val apiPrompt: String? = null,
+    val apiResponse: String? = null
 )
 
 /**

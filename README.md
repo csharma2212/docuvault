@@ -6,7 +6,7 @@
 
 ## Key Features
 
-- **Offline-First Automatic Organization**: Starts crawling and renaming automatically as soon as storage permission is granted—no API key required to begin.
+- **Collect First, Then Choose**: Crawls supported files and detects exact duplicates before processing. After collection, choose local-only or API-assisted classification and physical renaming.
 - **English & Hindi (Devanagari) OCR + Multi-Format Extraction**:
   - **Images (`jpg`, `jpeg`, `png`)**: On-device ML Kit Latin + Devanagari OCR v2 (printed and handwritten).
   - **PDFs (`pdf`)**: PDFBox Android text extraction (first 3 pages).
@@ -15,17 +15,18 @@
 - **Content-Driven & Formulated Naming**:
   - Uses `<PersonFirstNameOrObject>_<ShortIssuerOrClinic>_<ShortDocType>_<DDMMMYY>` without generic category prefixes (`Doc_`, `Medical_`, `Finance_`, etc.).
   - Classifies strictly from extracted text (ignoring old filenames) across formulated rules and falls back to descriptive content-summary naming (`extractDescriptiveTitleTokens`) for unseen document types.
-- **Free Web Structure Lookup + Optional Per-User Gemini AI**:
-  - When no Gemini API key is configured (or if AI is rate-limited), queries DuckDuckGo Instant Answer (`api.duckduckgo.com`, keyless) with sanitized non-PII keywords for unfamiliar document types.
-  - Power users can optionally add a free **Google AI Studio API key** (`models/gemini-3.8-flash`) inside **Settings** (stored encrypted on-device via `EncryptedSharedPreferences`, with `429`/`503` exponential backoff).
+- **API-First Gemini Naming, Quota Fallback & Background Upgrade Cycle**:
+  - Local processing performs extraction, classification, and naming on-device without remote requests.
+  - When API-assisted processing is active and a **Google AI Studio API key** (`models/gemini-3.8-flash`, stored encrypted via `EncryptedSharedPreferences`) is configured, `GeminiNamingClient` is called for every valid document—explicitly instructed that the filename must accurately reflect the document's actual contents—until Gemini's daily quota is exhausted (`HTTP 429` or `403` `RESOURCE_EXHAUSTED`).
+  - Once quota is exhausted, remaining documents are immediately processed and renamed locally (`LOCAL` state), and `ApiUpgradeWorker` (`WorkManager`, `NetworkType.CONNECTED`, 6-hour retry cycle) automatically upgrades `LOCAL` / `UNPROCESSED` files to `API` once quota resets, repeating until all valid documents are API-renamed.
 - **Physical On-Disk Renaming, 1-Click Undo & MediaStore Sync**:
   - Renames files directly on storage with `_1`, `_2` collision handling and broadcasts `MediaScannerConnection.scanFile` so third-party apps see new names immediately.
-- **Content Validation & Storage-Backed State**:
-  - Filters out non-document images/files (`DocumentContentValidator`) and persists `invalid_paths`, `processed_status_map` (`<dir>|<size>|<lastModified>`), and `file_summaries` in `docuvault_state_prefs`.
+- **Content Validation & Tri-State Storage Persistence**:
+  - Filters out non-document images/files (`DocumentContentValidator`) and persists `invalid_paths`, `reverted_paths`, `processed_status_map` (`<dir>|<size>|<lastModified>` -> `"LOCAL"` | `"API"` | `"UNPROCESSED"`), and `file_summaries` (including `source`, `apiPrompt`, and `apiResponse`) via `ProcessingStateStore` in `docuvault_state_prefs`.
 - **Ranked Multi-Term Search**:
   - Order-independent search across both filenames and extracted content summaries, sorted from maximum matched terms to minimum matched terms.
 - **SHA-256 Deduplication & Delta Background Crawler**:
-  - Detects exact binary duplicates via size pre-filtering + SHA-256 digests (`Sha256Deduplicator`).
+  - Detects exact binary duplicates via size pre-filtering + SHA-256 digests (`Sha256Deduplicator`); the Duplicates tab can delete the duplicate copy from device storage.
   - Runs a 15-minute `WorkManager` `DeltaCrawlerWorker` plus a 5-second active delta watcher for newly added or removed files.
 - **Tap-to-Open, SAF System Search & Picker App Selection Modal**:
   - Tap any card to open the file in external apps via `FileProvider` (`Intent.ACTION_VIEW`).
@@ -58,11 +59,12 @@
 ## App UI Overview
 
 - **Bottom Navigation Tabs (with live counts)**:
-  - `Organized (<renamed>)`: Metrics row, live `BatchProcessingBanner` during active runs, ranked multi-term Search bar, **Renamed Files** at the top, and **`Cannot Process Offline`** (pending files) at the bottom.
+  - `Organized (<renamed>)`: Metrics row, live `BatchProcessingBanner` during active runs, ranked multi-term Search bar, **Renamed Files** at the top (each card displaying an `API`, `LOCAL`, or `PENDING` badge and a **Prompt & Reply** dialog for API-traced documents), and queued or unresolved documents at the bottom.
   - `Crawler (<found>)`: Live crawler/AI log feed and manual `WorkManager` scan trigger.
   - `Duplicates (<count>)`: Exact SHA-256 duplicate matches with **Delete Copy**.
   - `Picker (<selected>)`: Multi-select document picker supporting `ACTION_GET_CONTENT`.
-- **Settings Dialog** (`Settings` icon in TopAppBar):
+- **Processing Choice & Settings Dialog** (`Settings` icon in TopAppBar):
+  - Once documents are collected, choose **Process Locally** or **Use API**. API processing opens Settings to enter a key when one is not configured.
   - **Google AI Studio API Key**: **Get Free Key** (`https://aistudio.google.com/apikey`), masked input, **Save Key**, and **Remove Saved API Key**.
   - **Storage Access**: Permission status and quick jump to system settings.
   - **Clear App Stored Data**: Delete button that shows a warning confirmation dialog before clearing stored state and re-running crawling/organizing.
@@ -87,6 +89,7 @@ app/src/
 │   │   │       ├── AppStorageMigration.kt
 │   │   │       ├── DocuVaultDocumentsProvider.kt
 │   │   │       ├── PhysicalRenamer.kt
+│   │   │       ├── ProcessingStateStore.kt
 │   │   │       └── StorageCrawler.kt
 │   │   ├── domain/
 │   │   │   ├── model/DocumentModels.kt
@@ -100,7 +103,9 @@ app/src/
 │   │   │   ├── MainActivity.kt
 │   │   │   ├── components/DocuVaultComponents.kt
 │   │   │   └── theme/DocuVaultTheme.kt
-│   │   └── worker/DeltaCrawlerWorker.kt
+│   │   └── worker/
+│   │       ├── ApiUpgradeWorker.kt
+│   │       └── DeltaCrawlerWorker.kt
 │   └── res/
 │       ├── drawable/ (ic_launcher_background.xml, ic_launcher_foreground.xml, ic_launcher_monochrome.xml)
 │       ├── mipmap-anydpi-v26/ (ic_launcher.xml, ic_launcher_round.xml)

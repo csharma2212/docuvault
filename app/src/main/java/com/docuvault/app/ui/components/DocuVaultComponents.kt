@@ -12,14 +12,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -155,6 +166,20 @@ fun DocumentCard(
         else -> DocuVaultColors.AccentAmber
     }
 
+    val isApiProcessed = doc.processingSource.equals("API", ignoreCase = true) ||
+        doc.processingSource.equals("Gemini", ignoreCase = true)
+    val sourceLabel = when {
+        isApiProcessed -> "API"
+        doc.isRenamed -> "LOCAL"
+        else -> "PENDING"
+    }
+    val sourceColor = when {
+        isApiProcessed -> DocuVaultColors.AccentPurple
+        doc.isRenamed -> DocuVaultColors.AccentGreen
+        else -> DocuVaultColors.AccentAmber
+    }
+    var showApiDialog by remember { mutableStateOf(false) }
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -169,19 +194,36 @@ fun DocumentCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(tagColor.copy(alpha = 0.15f))
-                        .border(1.dp, tagColor.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = doc.subType.uppercase(),
-                        color = tagColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(tagColor.copy(alpha = 0.15f))
+                            .border(1.dp, tagColor.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = doc.subType.uppercase(),
+                            color = tagColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(sourceColor.copy(alpha = 0.16f))
+                            .border(1.dp, sourceColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = sourceLabel,
+                            color = sourceColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
                 Text(
                     text = if (doc.isRenamed) "Synced" else "Pending",
@@ -239,20 +281,108 @@ fun DocumentCard(
                         "⏳ Pending AI (Tap to open)"
                     },
                     color = if (doc.isRenamed) DocuVaultColors.AccentGreen else DocuVaultColors.AccentAmber,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f)
                 )
-                if (doc.isRenamed) {
-                    OutlinedButton(
-                        onClick = { onUndo(doc.id) },
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, DocuVaultColors.TextDim),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DocuVaultColors.TextMuted)
-                    ) {
-                        Text(text = "Undo", fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!doc.apiPrompt.isNullOrBlank() || !doc.apiResponse.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = { showApiDialog = true },
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, DocuVaultColors.AccentPurple.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = DocuVaultColors.AccentPurple)
+                        ) {
+                            Text(text = "Prompt & Reply", fontSize = 10.sp)
+                        }
+                        if (doc.isRenamed) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                    }
+                    if (doc.isRenamed) {
+                        OutlinedButton(
+                            onClick = { onUndo(doc.id) },
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, DocuVaultColors.TextDim),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = DocuVaultColors.TextMuted)
+                        ) {
+                            Text(text = "Undo", fontSize = 11.sp)
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showApiDialog) {
+        AlertDialog(
+            onDismissRequest = { showApiDialog = false },
+            containerColor = DocuVaultColors.Surface1,
+            title = {
+                Text(
+                    text = "Gemini Prompt & Response",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "PROMPT SENT",
+                            color = DocuVaultColors.AccentPurple,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(DocuVaultColors.Surface2)
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = doc.apiPrompt ?: "(No prompt recorded)",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        Text(
+                            text = "RESPONSE RECEIVED",
+                            color = DocuVaultColors.AccentGreen,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(DocuVaultColors.Surface2)
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = doc.apiResponse ?: "(No response recorded)",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showApiDialog = false }) {
+                    Text("Close", color = DocuVaultColors.Primary)
+                }
+            }
+        )
     }
 }
 

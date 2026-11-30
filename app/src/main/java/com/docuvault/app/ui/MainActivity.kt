@@ -255,6 +255,7 @@ fun DocuVaultApp(
     val crawlerLogs by viewModel.crawlerLogs.collectAsState()
     val crawledFilesCount by viewModel.crawledFilesCount.collectAsState()
     val duplicates by viewModel.duplicates.collectAsState()
+    val processingChoiceRequired by viewModel.processingChoiceRequired.collectAsState()
     val selectedPickerIds by viewModel.selectedPickerIds.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
 
@@ -262,6 +263,7 @@ fun DocuVaultApp(
     var promptedOnce by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showResetWarningDialog by remember { mutableStateOf(false) }
+    var apiProcessingRequested by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -346,7 +348,7 @@ fun DocuVaultApp(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "100% Offline AI",
+                                text = "Local + API",
                                 fontSize = 10.sp,
                                 color = DocuVaultColors.AccentGreen,
                                 fontWeight = FontWeight.SemiBold
@@ -411,7 +413,8 @@ fun DocuVaultApp(
                         crawledFilesCount = crawledFilesCount,
                         hasPermission = hasStoragePermission,
                         onOpenFile = onOpenDocument,
-                        onUndo = { viewModel.undoRename(it) }
+                        onUndo = { viewModel.undoRename(it) },
+                        onChooseProcessing = { viewModel.requestProcessingChoice() }
                     )
                     1 -> CrawlerTab(
                         logs = crawlerLogs,
@@ -442,11 +445,20 @@ fun DocuVaultApp(
             hasApiKey = hasApiKey,
             hasStoragePermission = hasStoragePermission,
             isProcessing = isProcessing,
-            onDismiss = { showSettingsDialog = false },
+            apiProcessingRequested = apiProcessingRequested,
+            onDismiss = {
+                showSettingsDialog = false
+                apiProcessingRequested = false
+            },
             onGetFreeKeyClick = onOpenAiStudioKeyPage,
             onSaveApiKey = {
-                viewModel.saveApiKey(it)
-                showSettingsDialog = false
+                if (viewModel.saveApiKey(it)) {
+                    showSettingsDialog = false
+                    if (apiProcessingRequested) {
+                        apiProcessingRequested = false
+                        viewModel.startProcessing(useApiProcessing = true)
+                    }
+                }
             },
             onClearApiKey = { viewModel.clearApiKey() },
             onRequestStoragePermission = {
@@ -456,6 +468,55 @@ fun DocuVaultApp(
             onRequestClearAppData = {
                 showSettingsDialog = false
                 showResetWarningDialog = true
+            }
+        )
+    }
+
+    if (processingChoiceRequired) {
+        val pendingCount = when (val state = uiState) {
+            is DashboardUiState.Idle -> state.pendingDocuments.size
+            is DashboardUiState.ProcessingBatch -> state.pendingDocuments.size
+            is DashboardUiState.Error -> 0
+        }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissProcessingChoice() },
+            containerColor = DocuVaultColors.Surface1,
+            title = { Text("Documents Collected", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "$pendingCount document(s) are ready. Choose how DocuVault should process and rename them.",
+                    color = DocuVaultColors.TextMuted,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.dismissProcessingChoice()
+                        viewModel.startProcessing(useApiProcessing = false)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DocuVaultColors.Primary)
+                ) {
+                    Text("Process Locally", color = Color(0xFF030712))
+                }
+            },
+            dismissButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = {
+                        viewModel.dismissProcessingChoice()
+                        if (hasApiKey) {
+                            viewModel.startProcessing(useApiProcessing = true)
+                        } else {
+                            apiProcessingRequested = true
+                            showSettingsDialog = true
+                        }
+                    }) {
+                        Text("Use API", color = DocuVaultColors.Primary)
+                    }
+                    TextButton(onClick = { viewModel.dismissProcessingChoice() }) {
+                        Text("Later", color = DocuVaultColors.TextMuted)
+                    }
+                }
             }
         )
     }
@@ -494,6 +555,7 @@ private fun SettingsDialog(
     hasApiKey: Boolean,
     hasStoragePermission: Boolean,
     isProcessing: Boolean,
+    apiProcessingRequested: Boolean,
     onDismiss: () -> Unit,
     onGetFreeKeyClick: () -> Unit,
     onSaveApiKey: (String) -> Unit,
@@ -515,8 +577,10 @@ private fun SettingsDialog(
                 Text(
                     text = if (hasApiKey) {
                         "Google AI Studio API Key (Configured)"
+                    } else if (apiProcessingRequested) {
+                        "Enter a Google AI Studio API key to start API-assisted processing"
                     } else {
-                        "Google AI Studio API Key (Optional — used only for pending ambiguous files)"
+                        "Google AI Studio API Key (Used when you choose API-assisted processing)"
                     },
                     color = if (hasApiKey) DocuVaultColors.AccentGreen else DocuVaultColors.Primary,
                     fontSize = 12.sp,
@@ -560,7 +624,11 @@ private fun SettingsDialog(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Save Key", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        Text(
+                            if (apiProcessingRequested) "Save & Start" else "Save Key",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
                     }
                 }
                 if (hasApiKey) {
@@ -629,7 +697,7 @@ private fun PermissionRequiredBanner(onGrantClick: () -> Unit) {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Grant All Files Access so DocuVault can automatically crawl, deduplicate, and physically rename your documents offline.",
+                text = "Grant All Files Access so DocuVault can collect documents, detect duplicates, and process files when you choose.",
                 color = DocuVaultColors.TextMain,
                 fontSize = 11.sp
             )
@@ -654,7 +722,8 @@ private fun OrganizedTab(
     crawledFilesCount: Int,
     hasPermission: Boolean,
     onOpenFile: (DocumentEntity) -> Unit,
-    onUndo: (String) -> Unit
+    onUndo: (String) -> Unit,
+    onChooseProcessing: () -> Unit
 ) {
     val docs = when (uiState) {
         is DashboardUiState.Idle -> uiState.documents
@@ -745,9 +814,9 @@ private fun OrganizedTab(
                 ) {
                     Text(
                         text = if (hasPermission) {
-                            "No organized documents yet. Background crawler is monitoring your storage for supported files."
+                            "No documents collected yet. The crawler will collect supported files and ask how you want to process them."
                         } else {
-                            "Waiting for storage permission to begin automatic crawling and organization."
+                            "Waiting for storage permission to begin document collection."
                         },
                         color = DocuVaultColors.TextMuted,
                         fontSize = 12.sp
@@ -773,11 +842,20 @@ private fun OrganizedTab(
         if (filteredPending.isNotEmpty()) {
             item {
                 Text(
-                    text = "Cannot Process Offline (${filteredPending.size})",
+                    text = "Waiting to Process (${filteredPending.size})",
                     color = DocuVaultColors.AccentAmber,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
+            }
+            item {
+                OutlinedButton(
+                    onClick = onChooseProcessing,
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, DocuVaultColors.Primary)
+                ) {
+                    Text("Choose Processing Method", color = DocuVaultColors.Primary)
+                }
             }
             items(filteredPending, key = { "pending_${it.id}" }) { doc ->
                 DocumentCard(doc = doc, onOpenFile = onOpenFile, onUndo = onUndo)
@@ -806,7 +884,7 @@ private fun CrawlerTab(
             color = DocuVaultColors.Primary
         )
         Text(
-            text = "Continuously monitors primary storage for newly added or removed images, PDFs, Office docs, CSV, and JSON. Automatically triggers classification on changes.",
+            text = "Continuously collects supported files and detects exact duplicates. Processing and renaming start only after you choose local or API-assisted processing.",
             fontSize = 12.sp,
             color = DocuVaultColors.TextMuted
         )
@@ -870,7 +948,7 @@ private fun DuplicatesTab(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Identified automatically by SHA-256 binary hash matching. Zero AI overhead consumed.",
+                        text = "Exact SHA-256 matches. Delete Copy removes only the duplicate file from device storage.",
                         color = Color(0xFFCBD5E1),
                         fontSize = 11.sp
                     )
