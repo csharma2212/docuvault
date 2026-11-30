@@ -5,6 +5,7 @@ import com.docuvault.app.data.remote.GeminiApiKeyStore
 import com.docuvault.app.data.remote.GeminiNamingClient
 import com.docuvault.app.data.remote.WebDocumentStructureLookup
 import com.docuvault.app.data.storage.ProcessingStateStore
+import com.docuvault.app.worker.ApiUpgradeNotification
 import com.docuvault.app.domain.model.DocumentCategory
 import com.docuvault.app.domain.model.DocumentEntity
 import com.docuvault.app.domain.model.ProcessingProgress
@@ -311,5 +312,21 @@ class DocuVaultUnitTest {
         assertEquals(ProcessingStateStore.STATE_LOCAL, ProcessingStateStore.parseProcessedState(true, "Local"))
         assertEquals(ProcessingStateStore.STATE_API, ProcessingStateStore.parseProcessedState(true, "API"))
         assertEquals(ProcessingStateStore.STATE_UNPROCESSED, ProcessingStateStore.parseProcessedState(false, null))
+    }
+
+    @Test
+    fun apiUpgradeNotification_formatsRemainingTime_andCountsApiProcessed() {
+        assertEquals("5h 59m", ApiUpgradeNotification.formatRemainingTime((5 * 60 + 59) * 60_000L))
+        assertEquals("42m", ApiUpgradeNotification.formatRemainingTime(42 * 60_000L))
+        assertEquals("< 1m", ApiUpgradeNotification.formatRemainingTime(15_000L))
+
+        val snapshot = ProcessingStateStore.Snapshot(
+            processedStatusMap = mutableMapOf(
+                "a|1|1" to ProcessingStateStore.STATE_API,
+                "b|2|2" to ProcessingStateStore.STATE_LOCAL,
+                "c|3|3" to ProcessingStateStore.STATE_API
+            )
+        )
+        assertEquals(2, ProcessingStateStore.countApiProcessed(snapshot))
     }
 }

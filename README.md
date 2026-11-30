@@ -19,6 +19,7 @@
   - Local processing performs extraction, classification, and naming on-device without remote requests.
   - When API-assisted processing is active and a **Google AI Studio API key** (`models/gemini-3.8-flash`, stored encrypted via `EncryptedSharedPreferences`) is configured, `GeminiNamingClient` is called for every valid document—explicitly instructed that the filename must accurately reflect the document's actual contents—until Gemini's daily quota is exhausted (`HTTP 429` or `403` `RESOURCE_EXHAUSTED`).
   - Once quota is exhausted, remaining documents are immediately processed and renamed locally (`LOCAL` state), and `ApiUpgradeWorker` (`WorkManager`, `NetworkType.CONNECTED`, 6-hour retry cycle) automatically upgrades `LOCAL` / `UNPROCESSED` files to `API` once quota resets, repeating until all valid documents are API-renamed.
+  - **Persistent Background Timer Notification (`ApiUpgradeNotification`)**: Whenever the background timer is waiting for quota reset, an ongoing notification (persisting across app kills, using Android `POST_NOTIFICATIONS` on Android 13+) displays the total files processed by API so far, pending count, and a live countdown chronometer to the next reset.
 - **Physical On-Disk Renaming, 1-Click Undo & MediaStore Sync**:
   - Renames files directly on storage with `_1`, `_2` collision handling and broadcasts `MediaScannerConnection.scanFile` so third-party apps see new names immediately.
 - **Content Validation & Tri-State Storage Persistence**:
@@ -104,10 +105,12 @@ app/src/
 │   │   │   ├── components/DocuVaultComponents.kt
 │   │   │   └── theme/DocuVaultTheme.kt
 │   │   └── worker/
+│   │       ├── ApiUpgradeNotification.kt
 │   │       ├── ApiUpgradeWorker.kt
 │   │       └── DeltaCrawlerWorker.kt
 │   └── res/
 │       ├── drawable/ (ic_launcher_background.xml, ic_launcher_foreground.xml, ic_launcher_monochrome.xml)
+│       ├── drawable-nodpi/ (ic_launcher_foreground_img.png)
 │       ├── mipmap-anydpi-v26/ (ic_launcher.xml, ic_launcher_round.xml)
 │       ├── values/ (ic_launcher_background.xml, strings.xml, themes.xml)
 │       └── xml/file_paths.xml

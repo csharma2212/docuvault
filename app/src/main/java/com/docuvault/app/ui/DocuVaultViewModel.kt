@@ -28,6 +28,7 @@ import com.docuvault.app.domain.model.ProcessingProgress
 import com.docuvault.app.domain.taxonomy.DocumentContentValidator
 import com.docuvault.app.domain.taxonomy.DocumentTaxonomyEngine
 import com.docuvault.app.domain.taxonomy.NamingQualityComparator
+import com.docuvault.app.worker.ApiUpgradeNotification
 import com.docuvault.app.worker.ApiUpgradeWorker
 import com.docuvault.app.worker.DeltaCrawlerWorker
 import kotlinx.coroutines.Dispatchers
@@ -207,6 +208,18 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         if (granted && (!wasGranted || watcherJob == null)) {
             scheduleBackgroundDeltaWorker()
             startDeltaWatcher()
+        }
+
+        val nextResetAtMs = ProcessingStateStore.getNextResetAtMs(context)
+        if (nextResetAtMs > System.currentTimeMillis() && GeminiApiKeyStore.hasApiKey(context)) {
+            val apiCount = processedStatusMap.values.count { it == ProcessingStateStore.STATE_API }
+            val pendingForApiCount = processedStatusMap.values.count { it == ProcessingStateStore.STATE_LOCAL }
+            ApiUpgradeNotification.showWaiting(
+                context = context,
+                apiProcessedCount = apiCount,
+                pendingForApiCount = pendingForApiCount,
+                nextResetAtMs = nextResetAtMs
+            )
         }
     }
 
@@ -700,17 +713,22 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         )
         lastPromptedPendingSignature = pendingDocs.map { it.currentPath }.toSet()
 
-        val hasRemainingForApi = postRenameFiles.any { file ->
+        val remainingForApi = postRenameFiles.filter { file ->
             val state = processedStatusMap[fileStorageKey(file)]
             state != ProcessingStateStore.STATE_API &&
                 file.absolutePath !in revertedPaths &&
                 file.absolutePath !in invalidPaths &&
                 file.absolutePath !in duplicatePaths
         }
-        if (useApiProcessing && GeminiApiKeyStore.hasApiKey(ctx) && hasRemainingForApi) {
-            ApiUpgradeWorker.schedule(ctx)
+        if (useApiProcessing && GeminiApiKeyStore.hasApiKey(ctx) && remainingForApi.isNotEmpty()) {
+            val apiProcessedCount = processedStatusMap.values.count { it == ProcessingStateStore.STATE_API }
+            ApiUpgradeWorker.schedule(
+                context = ctx,
+                apiProcessedCount = apiProcessedCount,
+                pendingForApiCount = remainingForApi.size
+            )
             appendLog("⏱️ Scheduled background API upgrade timer (every ${ApiUpgradeWorker.RETRY_DELAY_HOURS}h) until all files are API-renamed.")
-        } else if (useApiProcessing && !hasRemainingForApi) {
+        } else if (useApiProcessing && remainingForApi.isEmpty()) {
             ApiUpgradeWorker.cancel(ctx)
         }
 

@@ -15,6 +15,7 @@ object ProcessingStateStore {
     const val KEY_FILE_SUMMARIES = "file_summaries"
     const val KEY_INVALID_PATHS = "invalid_paths"
     const val KEY_REVERTED_PATHS = "reverted_paths"
+    const val KEY_NEXT_API_RESET_AT = "next_api_reset_at_ms"
 
     const val STATE_UNPROCESSED = "UNPROCESSED"
     const val STATE_LOCAL = "LOCAL"
@@ -134,5 +135,20 @@ object ProcessingStateStore {
             if (!apiResponse.isNullOrBlank()) put("apiResponse", apiResponse)
         }
         snapshot.fileSummariesMap[finalFile.absolutePath] = entry
+    }
+
+    fun countApiProcessed(snapshot: Snapshot): Int =
+        snapshot.processedStatusMap.values.count { it == STATE_API }
+
+    fun saveNextResetAtMs(context: Context, resetAtMs: Long) = synchronized(lock) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_NEXT_API_RESET_AT, resetAtMs)
+            .apply()
+    }
+
+    fun getNextResetAtMs(context: Context): Long = synchronized(lock) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_NEXT_API_RESET_AT, 0L)
     }
 }

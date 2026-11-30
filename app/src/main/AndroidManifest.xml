@@ -4,6 +4,7 @@
 
     <!-- Optional internet permission for online filename quality comparison -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Storage permissions for physical file crawling & renaming -->
     <uses-permission

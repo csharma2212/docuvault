@@ -58,13 +58,21 @@ class ApiUpgradeWorker(
 
         if (candidates.isEmpty()) {
             Log.i(TAG, "All valid documents are already API-processed.")
+            cancel(applicationContext)
             return Result.success()
         }
 
         Log.i(TAG, "Starting background API upgrade for ${candidates.size} document(s).")
+        ApiUpgradeNotification.showRunning(
+            context = applicationContext,
+            apiProcessedCount = ProcessingStateStore.countApiProcessed(snapshot),
+            remainingCount = candidates.size
+        )
         var needsAnotherCycle = false
+        var remainingCount = candidates.size
 
-        for (file in candidates) {
+        for ((index, file) in candidates.withIndex()) {
+            remainingCount = candidates.size - index
             val text = DocumentTextExtractor.extractText(applicationContext, file)
             if (!DocumentContentValidator.isValidDocumentContent(text)) {
                 snapshot.invalidPaths.add(file.absolutePath)
@@ -89,7 +97,11 @@ class ApiUpgradeWorker(
             if (callResult.isQuotaExhausted) {
                 Log.w(TAG, "Gemini quota still exhausted; rescheduling API upgrade cycle.")
                 ProcessingStateStore.save(applicationContext, snapshot)
-                schedule(applicationContext)
+                schedule(
+                    context = applicationContext,
+                    apiProcessedCount = ProcessingStateStore.countApiProcessed(snapshot),
+                    pendingForApiCount = remainingCount
+                )
                 return Result.success()
             }
 
@@ -125,6 +137,11 @@ class ApiUpgradeWorker(
                     apiResponse = callResult.rawResponse
                 )
                 ProcessingStateStore.save(applicationContext, snapshot)
+                ApiUpgradeNotification.showRunning(
+                    context = applicationContext,
+                    apiProcessedCount = ProcessingStateStore.countApiProcessed(snapshot),
+                    remainingCount = (candidates.size - index - 1).coerceAtLeast(0)
+                )
                 delay(2000L)
             } else {
                 needsAnotherCycle = true
@@ -132,7 +149,13 @@ class ApiUpgradeWorker(
         }
 
         if (needsAnotherCycle) {
-            schedule(applicationContext)
+            schedule(
+                context = applicationContext,
+                apiProcessedCount = ProcessingStateStore.countApiProcessed(snapshot),
+                pendingForApiCount = remainingCount
+            )
+        } else {
+            cancel(applicationContext)
         }
         return Result.success()
     }
@@ -142,7 +165,15 @@ class ApiUpgradeWorker(
         const val UNIQUE_WORK_NAME = "DocuVaultApiUpgrade"
         const val RETRY_DELAY_HOURS = 6L
 
-        fun schedule(context: Context, delayHours: Long = RETRY_DELAY_HOURS) {
+        fun schedule(
+            context: Context,
+            apiProcessedCount: Int,
+            pendingForApiCount: Int,
+            delayHours: Long = RETRY_DELAY_HOURS
+        ) {
+            val nextResetAtMs = System.currentTimeMillis() + TimeUnit.HOURS.toMillis(delayHours)
+            ProcessingStateStore.saveNextResetAtMs(context, nextResetAtMs)
+
             val request = OneTimeWorkRequestBuilder<ApiUpgradeWorker>()
                 .setInitialDelay(delayHours, TimeUnit.HOURS)
                 .setConstraints(
@@ -157,11 +188,19 @@ class ApiUpgradeWorker(
                 ExistingWorkPolicy.REPLACE,
                 request
             )
-            Log.i(TAG, "Scheduled $UNIQUE_WORK_NAME in $delayHours hour(s).")
+            ApiUpgradeNotification.showWaiting(
+                context = context,
+                apiProcessedCount = apiProcessedCount,
+                pendingForApiCount = pendingForApiCount,
+                nextResetAtMs = nextResetAtMs
+            )
+            Log.i(TAG, "Scheduled $UNIQUE_WORK_NAME in $delayHours hour(s) (API=$apiProcessedCount, pending=$pendingForApiCount).")
         }
 
         fun cancel(context: Context) {
             WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
+            ProcessingStateStore.saveNextResetAtMs(context, 0L)
+            ApiUpgradeNotification.cancel(context)
         }
     }
 }
