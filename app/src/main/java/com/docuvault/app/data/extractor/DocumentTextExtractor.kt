@@ -1,7 +1,12 @@
 package com.docuvault.app.data.extractor
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
@@ -53,22 +58,26 @@ object DocumentTextExtractor {
     private suspend fun extractFromImage(context: Context, file: File): String {
         return try {
             val image = InputImage.fromFilePath(context, Uri.fromFile(file))
-            val latinText = runCatching { latinRecognizer.process(image).await().text }.getOrDefault("")
-            val hindiText = runCatching { devanagariRecognizer.process(image).await().text }.getOrDefault("")
-
-            val hasDevanagari = hindiText.any { it in '\u0900'..'\u097F' }
-            when {
-                latinText.isBlank() -> hindiText
-                hasDevanagari -> "$latinText\n$hindiText"
-                else -> latinText
-            }
+            extractFromInputImage(image)
         } catch (_: Exception) {
             ""
         }
     }
 
-    private fun extractFromPdf(context: Context, file: File): String {
-        return try {
+    private suspend fun extractFromInputImage(image: InputImage): String {
+        val latinText = runCatching { latinRecognizer.process(image).await().text }.getOrDefault("")
+        val hindiText = runCatching { devanagariRecognizer.process(image).await().text }.getOrDefault("")
+
+        val hasDevanagari = hindiText.any { it in '\u0900'..'\u097F' }
+        return when {
+            latinText.isBlank() -> hindiText
+            hasDevanagari -> "$latinText\n$hindiText"
+            else -> latinText
+        }
+    }
+
+    private suspend fun extractFromPdf(context: Context, file: File): String {
+        val pdfBoxText = try {
             if (!pdfBoxInitialized) {
                 PDFBoxResourceLoader.init(context.applicationContext)
                 pdfBoxInitialized = true
@@ -83,6 +92,42 @@ object DocumentTextExtractor {
         } catch (_: Exception) {
             ""
         }
+
+        if (pdfBoxText.count { !it.isWhitespace() } >= 40) {
+            return pdfBoxText
+        }
+
+        // Scanned PDF fallback: render first 2 pages to bitmaps and run ML Kit Latin + Devanagari OCR
+        val ocrText = try {
+            val sb = StringBuilder()
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val pageCount = minOf(2, renderer.pageCount)
+                    for (i in 0 until pageCount) {
+                        renderer.openPage(i).use { page ->
+                            val width = (page.width * 2).coerceIn(600, 2400)
+                            val height = (page.height * 2).coerceIn(600, 3200)
+                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                            try {
+                                Canvas(bitmap).drawColor(Color.WHITE)
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val pageText = extractFromInputImage(InputImage.fromBitmap(bitmap, 0))
+                                if (pageText.isNotBlank()) {
+                                    sb.append(pageText).append('\n')
+                                }
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
+                    }
+                }
+            }
+            sb.toString().take(8192)
+        } catch (_: Exception) {
+            ""
+        }
+
+        return ocrText.ifBlank { pdfBoxText }
     }
 
     private fun extractFromZipXml(file: File, entryNames: List<String>): String {

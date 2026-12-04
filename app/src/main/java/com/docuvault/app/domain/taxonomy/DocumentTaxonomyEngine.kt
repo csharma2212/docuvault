@@ -29,7 +29,7 @@ object DocumentTaxonomyEngine {
         RegexOption.IGNORE_CASE
     )
     private val personLabelRegex = Regex(
-        """(?:Patient(?:\s*Name)?|Customer(?:\s*Name)?|Employee(?:\s*Name)?|Name\s+of\s+Complainant|Given\s*Name(?:\(s\))?|Holder(?:\s*Name)?|Policyholder|Insured(?:\s*Name)?|Passenger(?:\s*Name)?|Traveller(?:\s*Name)?|Name)\s*[:\-]\s*(?:(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+)?([A-Za-z]{2,20})""",
+        """(?:Patient(?:\s*Name)?|Customer(?:\s*Name)?|Employee(?:\s*Name)?|Name\s+of\s+Complainant|Given\s*Name(?:\(s\))?|Holder(?:\s*Name)?|Policyholder|Insured(?:\s*Name)?|Passenger(?:\s*Name)?|Traveller(?:\s*Name)?|Name)[ \t]*[:\-][ \t]*(?:(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+)?([A-Za-z]{2,20})""",
         RegexOption.IGNORE_CASE
     )
     private val honorificPersonRegex = Regex(
@@ -67,6 +67,30 @@ object DocumentTaxonomyEngine {
         val dateToken = extractDateDdMmmYy(sourceText, fallbackTimestampMs)
         val firstName = extractFirstName(sourceText)
         val shortIssuer = detectShortIssuer(sourceText)
+
+        // 0. Anchor-weighted identity lock so stray fine-print keywords (e.g. "insurance") cannot hijack Aadhaar/PAN/Passport/DL
+        val strongAnchor = DocumentAnchorDetector.detectStrongAnchor(sourceText)
+        if (strongAnchor != null && strongAnchor.category == DocumentCategory.IDENTITY) {
+            val docTypeToken = when (strongAnchor.docType) {
+                "Aadhaar" -> if (hasWord(sourceText, "update", "enrolment", "enrollment")) "Aadhar_Update_Form" else "Aadhar_Card"
+                "PAN" -> "PAN_Card"
+                "Passport" -> "Passport"
+                "DrivingLicense" -> "Driving_License"
+                else -> strongAnchor.docType
+            }
+            val tokens = buildList {
+                if (firstName != null) add(firstName)
+                add(docTypeToken)
+                add(dateToken)
+            }
+            return ClassificationResult(
+                category = DocumentCategory.IDENTITY,
+                subType = strongAnchor.docType,
+                proposedNameWithoutExt = deduplicateJoin(tokens),
+                reason = "Anchor Lock (${strongAnchor.docType}): ${tokens.joinToString("_")}",
+                isLowConfidence = false
+            )
+        }
 
         // 1. Structured JSON / Config
         if (extension.equals("json", ignoreCase = true)) {
@@ -584,7 +608,9 @@ object DocumentTaxonomyEngine {
         val stopWords = setOf(
             "Name", "Patient", "Customer", "Employee", "Holder", "Self", "Male", "Female",
             "Id", "No", "Number", "Report", "Institute", "Member", "Address", "Gender",
-            "Service", "Policy", "Hospital", "Company", "Order", "Account", "Complainant"
+            "Service", "Policy", "Hospital", "Company", "Order", "Account", "Complainant",
+            "Age", "Sex", "Dob", "Date", "Phone", "Mobile", "Email", "Weight", "Height",
+            "Bp", "Pulse", "Temp", "Yrs", "Years"
         )
         return if (cleaned in stopWords || cleaned.length < 3) null else cleaned
     }

@@ -23,6 +23,18 @@ object Sha256Deduplicator {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * Computes a normalized-text SHA-256 fingerprint for detecting content-identical
+     * copies (e.g., PDF viewer cached/re-saved copies whose binary bytes differ).
+     */
+    fun contentFingerprint(extractedText: String): String? {
+        val normalized = extractedText.lowercase().replace(Regex("""\s+"""), " ").trim()
+        if (normalized.length < 60) return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        val bytes = digest.digest(normalized.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
     fun findDuplicates(files: List<File>): List<DuplicateEntry> {
         val duplicates = mutableListOf<DuplicateEntry>()
         val bySize = files.filter { it.isFile && it.length() > 0 }.groupBy { it.length() }

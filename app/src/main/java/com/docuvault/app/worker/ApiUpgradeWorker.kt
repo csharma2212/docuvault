@@ -16,8 +16,10 @@ import com.docuvault.app.data.remote.GeminiNamingClient
 import com.docuvault.app.data.storage.PhysicalRenamer
 import com.docuvault.app.data.storage.ProcessingStateStore
 import com.docuvault.app.data.storage.StorageCrawler
+import com.docuvault.app.domain.taxonomy.DocumentAnchorDetector
 import com.docuvault.app.domain.taxonomy.DocumentContentValidator
 import com.docuvault.app.domain.taxonomy.DocumentTaxonomyEngine
+import com.docuvault.app.domain.taxonomy.NamingConsistencyGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -42,7 +44,7 @@ class ApiUpgradeWorker(
 
         val snapshot = ProcessingStateStore.load(applicationContext)
         val discoveredFiles = withContext(Dispatchers.IO) {
-            StorageCrawler.crawl(maxFiles = 500)
+            StorageCrawler.crawl(maxFiles = 2000)
         }
         val duplicatePaths = withContext(Dispatchers.IO) {
             Sha256Deduplicator.findDuplicates(discoveredFiles).map { it.duplicatePath }.toSet()
@@ -80,6 +82,7 @@ class ApiUpgradeWorker(
                 continue
             }
 
+            val anchor = DocumentAnchorDetector.detectStrongAnchor(text)
             val localResult = DocumentTaxonomyEngine.classify(
                 extractedText = text,
                 originalFileName = file.name,
@@ -91,11 +94,13 @@ class ApiUpgradeWorker(
                 apiKey = apiKey,
                 extractedText = text,
                 originalFileName = file.name,
-                localCandidate = localResult.proposedNameWithoutExt
+                localCandidate = localResult.proposedNameWithoutExt,
+                lockedCategory = anchor?.category?.displayName,
+                lockedDocType = anchor?.docType
             )
 
             if (callResult.isQuotaExhausted) {
-                Log.w(TAG, "Gemini quota still exhausted; rescheduling API upgrade cycle.")
+                Log.w(TAG, "Gemini quota exhausted across fallback models; rescheduling API upgrade cycle.")
                 ProcessingStateStore.save(applicationContext, snapshot)
                 schedule(
                     context = applicationContext,
@@ -105,7 +110,21 @@ class ApiUpgradeWorker(
                 return Result.success()
             }
 
-            val naming = callResult.naming
+            if (callResult.isServiceUnavailable) {
+                Log.w(TAG, "All Gemini fallback models returned 503/unavailable; rescheduling retry in ${SERVICE_UNAVAILABLE_DELAY_MINUTES}m.")
+                ProcessingStateStore.save(applicationContext, snapshot)
+                schedule(
+                    context = applicationContext,
+                    apiProcessedCount = ProcessingStateStore.countApiProcessed(snapshot),
+                    pendingForApiCount = remainingCount,
+                    delayMinutes = SERVICE_UNAVAILABLE_DELAY_MINUTES
+                )
+                return Result.success()
+            }
+
+            val naming = callResult.naming?.let {
+                NamingConsistencyGuard.verifyOrCorrect(text, it, localResult)
+            }
             if (naming != null) {
                 val oldKey = ProcessingStateStore.fileStorageKey(file)
                 val trueOriginalName = snapshot.fileSummariesMap[file.absolutePath]
@@ -134,7 +153,8 @@ class ApiUpgradeWorker(
                     source = "API",
                     extractedText = text,
                     apiPrompt = callResult.promptSent,
-                    apiResponse = callResult.rawResponse
+                    apiResponse = callResult.rawResponse,
+                    categoryName = naming.category.name
                 )
                 ProcessingStateStore.save(applicationContext, snapshot)
                 ApiUpgradeNotification.showRunning(
@@ -164,18 +184,19 @@ class ApiUpgradeWorker(
         private const val TAG = "ApiUpgradeWorker"
         const val UNIQUE_WORK_NAME = "DocuVaultApiUpgrade"
         const val RETRY_DELAY_HOURS = 6L
+        const val SERVICE_UNAVAILABLE_DELAY_MINUTES = 30L
 
         fun schedule(
             context: Context,
             apiProcessedCount: Int,
             pendingForApiCount: Int,
-            delayHours: Long = RETRY_DELAY_HOURS
+            delayMinutes: Long = TimeUnit.HOURS.toMinutes(RETRY_DELAY_HOURS)
         ) {
-            val nextResetAtMs = System.currentTimeMillis() + TimeUnit.HOURS.toMillis(delayHours)
+            val nextResetAtMs = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(delayMinutes)
             ProcessingStateStore.saveNextResetAtMs(context, nextResetAtMs)
 
             val request = OneTimeWorkRequestBuilder<ApiUpgradeWorker>()
-                .setInitialDelay(delayHours, TimeUnit.HOURS)
+                .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -194,7 +215,7 @@ class ApiUpgradeWorker(
                 pendingForApiCount = pendingForApiCount,
                 nextResetAtMs = nextResetAtMs
             )
-            Log.i(TAG, "Scheduled $UNIQUE_WORK_NAME in $delayHours hour(s) (API=$apiProcessedCount, pending=$pendingForApiCount).")
+            Log.i(TAG, "Scheduled $UNIQUE_WORK_NAME in $delayMinutes min(s) (API=$apiProcessedCount, pending=$pendingForApiCount).")
         }
 
         fun cancel(context: Context) {

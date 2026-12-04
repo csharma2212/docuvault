@@ -17,6 +17,7 @@ import com.docuvault.app.data.dedup.Sha256Deduplicator
 import com.docuvault.app.data.extractor.DocumentTextExtractor
 import com.docuvault.app.data.remote.GeminiApiKeyStore
 import com.docuvault.app.data.remote.GeminiNamingClient
+import com.docuvault.app.data.remote.LocalLlmNamingClient
 import com.docuvault.app.data.storage.AppStorageMigration
 import com.docuvault.app.data.storage.PhysicalRenamer
 import com.docuvault.app.data.storage.ProcessingStateStore
@@ -25,8 +26,10 @@ import com.docuvault.app.domain.model.DashboardUiState
 import com.docuvault.app.domain.model.DocumentEntity
 import com.docuvault.app.domain.model.DuplicateEntry
 import com.docuvault.app.domain.model.ProcessingProgress
+import com.docuvault.app.domain.taxonomy.DocumentAnchorDetector
 import com.docuvault.app.domain.taxonomy.DocumentContentValidator
 import com.docuvault.app.domain.taxonomy.DocumentTaxonomyEngine
+import com.docuvault.app.domain.taxonomy.NamingConsistencyGuard
 import com.docuvault.app.domain.taxonomy.NamingQualityComparator
 import com.docuvault.app.worker.ApiUpgradeNotification
 import com.docuvault.app.worker.ApiUpgradeWorker
@@ -90,6 +93,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
     private val fileSummariesMap = mutableMapOf<String, JSONObject>()
     private val revertedPaths = mutableSetOf<String>()
     private val invalidPaths = mutableSetOf<String>()
+    private val extractedTextCache = mutableMapOf<String, String>()
     private var lastPromptedPendingSignature: Set<String> = emptySet()
     private var watcherJob: Job? = null
 
@@ -104,23 +108,34 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         refreshPermissions(application)
     }
 
+    private fun parsePersistedCategory(raw: String?): com.docuvault.app.domain.model.DocumentCategory {
+        if (raw.isNullOrBlank()) return com.docuvault.app.domain.model.DocumentCategory.OTHER
+        return com.docuvault.app.domain.model.DocumentCategory.entries.firstOrNull {
+            it.name.equals(raw, ignoreCase = true) || it.displayName.equals(raw, ignoreCase = true)
+        } ?: com.docuvault.app.domain.model.DocumentCategory.OTHER
+    }
+
     private fun restorePersistedDocuments() {
         val restored = fileSummariesMap.entries.mapNotNull { (path, json) ->
             val f = File(path)
             if (!f.exists()) return@mapNotNull null
+            val source = json.optString("source", "Local").ifBlank { "Local" }
             DocumentEntity(
                 id = path.hashCode().toString(),
                 originalPath = path,
                 originalName = json.optString("originalName", f.name),
                 currentPath = path,
                 currentName = json.optString("renamedName", f.name),
-                category = com.docuvault.app.domain.model.DocumentCategory.OTHER,
-                subType = json.optString("source", "Local"),
-                aiReason = "Organized (${json.optString("source", "Local")})",
+                category = parsePersistedCategory(json.optString("category", "")),
+                subType = source,
+                aiReason = "Organized ($source)",
                 contentSummary = json.optString("summary", ""),
                 sizeBytes = f.length(),
                 lastModifiedMs = f.lastModified(),
-                isRenamed = true
+                isRenamed = true,
+                processingSource = source,
+                apiPrompt = json.optString("apiPrompt", "").takeIf { it.isNotBlank() },
+                apiResponse = json.optString("apiResponse", "").takeIf { it.isNotBlank() }
             )
         }
         if (restored.isNotEmpty()) {
@@ -184,7 +199,8 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         extractedText: String,
         apiPrompt: String? = null,
         apiResponse: String? = null,
-        oldPath: String? = null
+        oldPath: String? = null,
+        categoryName: String? = null
     ) {
         if (!oldPath.isNullOrBlank() && oldPath != finalFile.absolutePath) {
             fileSummariesMap.remove(oldPath)
@@ -194,6 +210,8 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             put("renamedName", finalFile.name)
             put("source", source)
             put("summary", extractedText.replace(Regex("\\s+"), " ").trim().take(400))
+            if (!categoryName.isNullOrBlank()) put("category", categoryName)
+            Sha256Deduplicator.contentFingerprint(extractedText)?.let { put("contentHash", it) }
             if (!apiPrompt.isNullOrBlank()) put("apiPrompt", apiPrompt)
             if (!apiResponse.isNullOrBlank()) put("apiResponse", apiResponse)
         }
@@ -268,7 +286,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         val ctx = getApplication<Application>()
         loadPersistedSets()
         val discoveredFiles = withContext(Dispatchers.IO) {
-            StorageCrawler.crawl(maxFiles = 500)
+            StorageCrawler.crawl(maxFiles = 2000)
         }
 
         val currentSignature = discoveredFiles
@@ -309,12 +327,64 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         val detectedDups = withContext(Dispatchers.IO) {
             Sha256Deduplicator.findDuplicates(discoveredFiles)
         }
-        _duplicates.value = detectedDups
-        if (detectedDups.isNotEmpty()) {
-            appendLog("[Dedup] ${detectedDups.size} exact SHA-256 duplicate(s) detected.")
+        val binaryDuplicatePaths = detectedDups.map { it.duplicatePath }.toSet()
+
+        val contentHashToPrimaryPath = mutableMapOf<String, String>()
+        fileSummariesMap.forEach { (path, json) ->
+            val ch = json.optString("contentHash", "")
+            if (ch.isNotBlank() && File(path).exists()) {
+                contentHashToPrimaryPath.putIfAbsent(ch, path)
+            }
         }
 
-        val duplicatePaths = detectedDups.map { it.duplicatePath }.toSet()
+        val contentDuplicates = mutableListOf<DuplicateEntry>()
+        val contentDuplicatePaths = mutableSetOf<String>()
+        if (contentHashToPrimaryPath.isNotEmpty()) {
+            val candidatesForContentCheck = discoveredFiles.filter { file ->
+                val state = processedStatusMap[fileStorageKey(file)]
+                state != ProcessingStateStore.STATE_LOCAL &&
+                    state != ProcessingStateStore.STATE_API &&
+                    file.absolutePath !in revertedPaths &&
+                    file.absolutePath !in invalidPaths &&
+                    file.absolutePath !in binaryDuplicatePaths
+            }
+            for (file in candidatesForContentCheck) {
+                val text = extractedTextCache.getOrPut(fileStorageKey(file)) {
+                    DocumentTextExtractor.extractText(ctx, file)
+                }
+                if (!DocumentContentValidator.isValidDocumentContent(text)) {
+                    invalidPaths.add(file.absolutePath)
+                    continue
+                }
+                val contentHash = Sha256Deduplicator.contentFingerprint(text)
+                val existingPrimaryPath = if (contentHash != null) contentHashToPrimaryPath[contentHash] else null
+                if (existingPrimaryPath != null && existingPrimaryPath != file.absolutePath && File(existingPrimaryPath).exists()) {
+                    contentDuplicates.add(
+                        DuplicateEntry(
+                            id = "content_${contentHash}_${file.absolutePath.hashCode()}",
+                            duplicatePath = file.absolutePath,
+                            duplicateName = file.name,
+                            primaryPath = existingPrimaryPath,
+                            primaryName = File(existingPrimaryPath).name,
+                            sizeBytes = file.length(),
+                            sha256 = "Content Match (${contentHash?.take(12)}…)"
+                        )
+                    )
+                    contentDuplicatePaths.add(file.absolutePath)
+                    appendLog("🔁 Content duplicate [${file.name}] matches ${File(existingPrimaryPath).name}; moved to Duplicates.")
+                }
+            }
+            if (invalidPaths.isNotEmpty()) {
+                savePersistedSets()
+            }
+        }
+
+        _duplicates.value = detectedDups + contentDuplicates
+        if (detectedDups.isNotEmpty() || contentDuplicates.isNotEmpty()) {
+            appendLog("[Dedup] ${detectedDups.size} SHA-256 + ${contentDuplicates.size} content duplicate(s) detected.")
+        }
+
+        val duplicatePaths = binaryDuplicatePaths + contentDuplicatePaths
         // Ensure all already-processed files (LOCAL or API) remain visible in Renamed Files
         discoveredFiles.filter {
             val state = processedStatusMap[fileStorageKey(it)]
@@ -334,7 +404,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         originalName = json?.optString("originalName", file.name) ?: file.name,
                         currentPath = file.absolutePath,
                         currentName = file.name,
-                        category = com.docuvault.app.domain.model.DocumentCategory.OTHER,
+                        category = parsePersistedCategory(json?.optString("category", "")),
                         subType = source,
                         aiReason = "Organized ($source)",
                         contentSummary = json?.optString("summary", "") ?: "",
@@ -409,6 +479,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
         val total = pendingFiles.size
         var geminiQuotaExpired = false
+        var geminiServiceUnavailable = false
         pendingFiles.forEachIndexed { index, file ->
             _uiState.value = DashboardUiState.ProcessingBatch(
                 progress = ProcessingProgress(
@@ -420,7 +491,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 pendingDocuments = pendingDocs.toList()
             )
 
-            val text = DocumentTextExtractor.extractText(ctx, file)
+            val text = extractedTextCache.getOrPut(fileStorageKey(file)) {
+                DocumentTextExtractor.extractText(ctx, file)
+            }
             if (!DocumentContentValidator.isValidDocumentContent(text)) {
                 invalidPaths.add(file.absolutePath)
                 currentDocs.removeAll { it.currentPath == file.absolutePath }
@@ -431,7 +504,30 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 return@forEachIndexed
             }
 
+            val contentHash = Sha256Deduplicator.contentFingerprint(text)
+            val existingPrimaryPath = if (contentHash != null) contentHashToPrimaryPath[contentHash] else null
+            if (existingPrimaryPath != null && existingPrimaryPath != file.absolutePath && File(existingPrimaryPath).exists()) {
+                val dupEntry = DuplicateEntry(
+                    id = "content_${contentHash}_${file.absolutePath.hashCode()}",
+                    duplicatePath = file.absolutePath,
+                    duplicateName = file.name,
+                    primaryPath = existingPrimaryPath,
+                    primaryName = File(existingPrimaryPath).name,
+                    sizeBytes = file.length(),
+                    sha256 = "Content Match (${contentHash?.take(12)}…)"
+                )
+                if (_duplicates.value.none { it.duplicatePath == file.absolutePath }) {
+                    _duplicates.value = _duplicates.value + dupEntry
+                }
+                pendingDocs.removeAll { it.currentPath == file.absolutePath }
+                currentDocs.removeAll { it.currentPath == file.absolutePath }
+                appendLog("🔁 Content duplicate [${file.name}] matches ${File(existingPrimaryPath).name}; added to Duplicates.")
+                delay(100L)
+                return@forEachIndexed
+            }
+
             val cleanSummary = text.replace(Regex("\\s+"), " ").trim().take(400)
+            val anchor = DocumentAnchorDetector.detectStrongAnchor(text)
             val localResult = DocumentTaxonomyEngine.classify(
                 extractedText = text,
                 originalFileName = file.name,
@@ -444,19 +540,26 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 ""
             }
 
-            if (apiKey.isNotBlank() && !geminiQuotaExpired) {
+            if (apiKey.isNotBlank() && !geminiQuotaExpired && !geminiServiceUnavailable) {
                 val summaryPreview = text.take(160).replace('\n', ' ')
                 appendLog("📤 Summary [${file.name}]: $summaryPreview")
                 val callResult = GeminiNamingClient.suggestFilenameWithTrace(
                     apiKey = apiKey,
                     extractedText = text,
                     originalFileName = file.name,
-                    localCandidate = localResult.proposedNameWithoutExt
+                    localCandidate = localResult.proposedNameWithoutExt,
+                    lockedCategory = anchor?.category?.displayName,
+                    lockedDocType = anchor?.docType
                 )
 
-                if (callResult.isQuotaExhausted) {
-                    geminiQuotaExpired = true
-                    appendLog("⚠️ Gemini quota expired; switching to local processing and renaming for remaining files.")
+                if (callResult.isQuotaExhausted || callResult.isServiceUnavailable) {
+                    if (callResult.isQuotaExhausted) {
+                        geminiQuotaExpired = true
+                        appendLog("⚠️ Gemini quota expired; switching to local processing and renaming for remaining files.")
+                    } else {
+                        geminiServiceUnavailable = true
+                        appendLog("⚠️ All Gemini fallback models returned 503/unavailable; processing locally and scheduling 30m retry.")
+                    }
                     val currentState = processedStatusMap[fileStorageKey(file)]
                     if (currentState == ProcessingStateStore.STATE_LOCAL) {
                         return@forEachIndexed
@@ -470,6 +573,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     val finalFile = renamed ?: file
                     processedStatusMap[fileStorageKey(finalFile)] = ProcessingStateStore.STATE_LOCAL
+                if (contentHash != null) {
+                    contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
+                }
                     recordFileSummary(
                         originalName = file.name,
                         finalFile = finalFile,
@@ -519,6 +625,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                         val finalFile = renamed ?: file
                         processedStatusMap[fileStorageKey(finalFile)] = ProcessingStateStore.STATE_LOCAL
+                if (contentHash != null) {
+                    contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
+                }
                         recordFileSummary(
                             originalName = file.name,
                             finalFile = finalFile,
@@ -580,8 +689,13 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     return@forEachIndexed
                 }
 
-                appendLog("🤖 AI [${file.name}]: ${geminiResult.suggestedNameWithoutExt} (${geminiResult.category.displayName})")
-                val chosenName = geminiResult.suggestedNameWithoutExt
+                val validatedGemini = NamingConsistencyGuard.verifyOrCorrect(
+                    extractedText = text,
+                    llmResult = geminiResult,
+                    localFallback = localResult
+                )
+                appendLog("🤖 AI [${file.name}]: ${validatedGemini.suggestedNameWithoutExt} (${validatedGemini.category.displayName})")
+                val chosenName = validatedGemini.suggestedNameWithoutExt
                 android.util.Log.d("DocuVaultRename", "${file.name} -> $chosenName (source=API)")
 
                 val oldKey = fileStorageKey(file)
@@ -598,6 +712,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     processedStatusMap.remove(oldKey)
                 }
                 processedStatusMap[fileStorageKey(finalFile)] = ProcessingStateStore.STATE_API
+                if (contentHash != null) {
+                    contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
+                }
                 recordFileSummary(
                     originalName = trueOriginalName,
                     finalFile = finalFile,
@@ -605,7 +722,8 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     extractedText = text,
                     apiPrompt = callResult.promptSent,
                     apiResponse = callResult.rawResponse,
-                    oldPath = file.absolutePath
+                    oldPath = file.absolutePath,
+                    categoryName = validatedGemini.category.name
                 )
                 savePersistedSets()
 
@@ -619,9 +737,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         originalName = trueOriginalName,
                         currentPath = finalFile.absolutePath,
                         currentName = finalFile.name,
-                        category = geminiResult.category,
-                        subType = geminiResult.subType,
-                        aiReason = geminiResult.reason,
+                        category = validatedGemini.category,
+                        subType = validatedGemini.subType,
+                        aiReason = validatedGemini.reason,
                         contentSummary = cleanSummary,
                         sizeBytes = finalFile.length(),
                         lastModifiedMs = finalFile.lastModified(),
@@ -633,11 +751,33 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 )
                 appendLog("🔄 Organized (API): ${finalFile.name}")
                 delay(2500L)
-            } else if (!localResult.isLowConfidence || geminiQuotaExpired) {
+            } else if (!localResult.isLowConfidence || geminiQuotaExpired || geminiServiceUnavailable) {
                 if (processedStatusMap[fileStorageKey(file)] == ProcessingStateStore.STATE_LOCAL) {
                     return@forEachIndexed
                 }
-                val chosenName = localResult.proposedNameWithoutExt
+                val localLlmRaw = if (localResult.isLowConfidence || anchor == null) {
+                    LocalLlmNamingClient.suggestFilename(
+                        context = ctx,
+                        extractedText = text,
+                        originalFileName = file.name,
+                        localCandidate = localResult.proposedNameWithoutExt,
+                        lockedCategory = anchor?.category?.displayName,
+                        lockedDocType = anchor?.docType
+                    )
+                } else null
+                val localLlmValidated = localLlmRaw?.let {
+                    NamingConsistencyGuard.verifyOrCorrect(text, it, localResult)
+                }
+                val chosenName = localLlmValidated?.suggestedNameWithoutExt ?: localResult.proposedNameWithoutExt
+                val chosenCategory = localLlmValidated?.category ?: localResult.category
+                val chosenSubType = localLlmValidated?.subType ?: localResult.subType
+                val chosenReason = localLlmValidated?.reason ?: if (geminiQuotaExpired) {
+                    "Gemini quota expired; renamed locally: ${localResult.reason}"
+                } else if (geminiServiceUnavailable) {
+                    "Gemini unavailable (503); renamed locally: ${localResult.reason}"
+                } else {
+                    localResult.reason
+                }
                 android.util.Log.d("DocuVaultRename", "${file.name} -> $chosenName (source=Local)")
                 appendLog("⚡ Offline [${file.name}]: $chosenName")
 
@@ -646,7 +786,10 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 val finalFile = renamed ?: file
                 processedStatusMap[fileStorageKey(finalFile)] = ProcessingStateStore.STATE_LOCAL
-                recordFileSummary(file.name, finalFile, "Local", text, oldPath = file.absolutePath)
+                if (contentHash != null) {
+                    contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
+                }
+                recordFileSummary(file.name, finalFile, "Local", text, oldPath = file.absolutePath, categoryName = chosenCategory.name)
                 savePersistedSets()
 
                 pendingDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath }
@@ -659,13 +802,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         originalName = file.name,
                         currentPath = finalFile.absolutePath,
                         currentName = finalFile.name,
-                        category = localResult.category,
-                        subType = localResult.subType,
-                        aiReason = if (geminiQuotaExpired) {
-                            "Gemini quota expired; renamed locally: ${localResult.reason}"
-                        } else {
-                            localResult.reason
-                        },
+                        category = chosenCategory,
+                        subType = chosenSubType,
+                        aiReason = chosenReason,
                         contentSummary = cleanSummary,
                         sizeBytes = finalFile.length(),
                         lastModifiedMs = finalFile.lastModified(),
@@ -699,7 +838,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
         // Compare against the pre-processing scan so files added during the batch are collected next.
         val postRenameFiles = withContext(Dispatchers.IO) {
-            StorageCrawler.crawl(maxFiles = 500)
+            StorageCrawler.crawl(maxFiles = 2000)
         }
         lastCrawledSignature = currentSignature
         _crawledFilesCount.value = postRenameFiles.size
@@ -722,12 +861,18 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (useApiProcessing && GeminiApiKeyStore.hasApiKey(ctx) && remainingForApi.isNotEmpty()) {
             val apiProcessedCount = processedStatusMap.values.count { it == ProcessingStateStore.STATE_API }
+            val delayMinutes = if (geminiServiceUnavailable && !geminiQuotaExpired) {
+                ApiUpgradeWorker.SERVICE_UNAVAILABLE_DELAY_MINUTES
+            } else {
+                java.util.concurrent.TimeUnit.HOURS.toMinutes(ApiUpgradeWorker.RETRY_DELAY_HOURS)
+            }
             ApiUpgradeWorker.schedule(
                 context = ctx,
                 apiProcessedCount = apiProcessedCount,
-                pendingForApiCount = remainingForApi.size
+                pendingForApiCount = remainingForApi.size,
+                delayMinutes = delayMinutes
             )
-            appendLog("⏱️ Scheduled background API upgrade timer (every ${ApiUpgradeWorker.RETRY_DELAY_HOURS}h) until all files are API-renamed.")
+            appendLog("⏱️ Scheduled background API upgrade timer (${delayMinutes}m) until all files are API-renamed.")
         } else if (useApiProcessing && remainingForApi.isEmpty()) {
             ApiUpgradeWorker.cancel(ctx)
         }
@@ -856,6 +1001,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             fileSummariesMap.clear()
             revertedPaths.clear()
             invalidPaths.clear()
+            extractedTextCache.clear()
             lastCrawledSignature = emptySet()
             lastPromptedPendingSignature = emptySet()
             _processingChoiceRequired.value = false

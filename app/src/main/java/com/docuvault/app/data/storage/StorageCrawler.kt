@@ -5,8 +5,9 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Crawls accessible storage volumes using a strict extension whitelist while
- * skipping Android sandboxes (/Android/data, /Android/obb) and hidden folders.
+ * Crawls all accessible user directories on device storage using an extension whitelist
+ * while skipping all Android system/app folders (/Android and its subdirectories), hidden folders,
+ * and caches.
  */
 object StorageCrawler {
 
@@ -21,15 +22,23 @@ object StorageCrawler {
     )
 
     private val EXCLUDED_DIR_NAMES = setOf(
-        ".git", ".thumbnails", ".trash", "cache", "code_cache"
+        ".git", ".thumbnails", ".trash", "cache", "code_cache", "lost+found", "temp", "tmp"
     )
 
     fun isExcludedDirectory(dir: File): Boolean {
         val name = dir.name
         if (name.startsWith(".") || name in EXCLUDED_DIR_NAMES) return true
         val normalizedPath = dir.absolutePath.replace('\\', '/')
-        return normalizedPath.contains("/Android/data") ||
-            normalizedPath.contains("/Android/obb")
+        if (name.equals("Android", ignoreCase = true) ||
+            normalizedPath.contains("/Android/", ignoreCase = true) ||
+            normalizedPath.endsWith("/Android", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (normalizedPath.endsWith("/DocuVault/models", ignoreCase = true)) {
+            return true
+        }
+        return false
     }
 
     fun isAllowedFile(file: File): Boolean {
@@ -39,24 +48,17 @@ object StorageCrawler {
     }
 
     /**
-     * Returns default primary external storage directories to crawl safely.
+     * Returns primary external storage root so all non-Android user directories are crawled.
      */
     fun defaultScanRoots(): List<File> {
         val root = Environment.getExternalStorageDirectory()
-        if (root == null || !root.exists()) return emptyList()
-        return listOfNotNull(
-            File(root, "Download"),
-            File(root, "Documents"),
-            File(root, "DCIM"),
-            File(root, "Pictures"),
-            File(root, "WhatsApp/Media")
-        ).filter { it.exists() && it.isDirectory }
-            .ifEmpty { listOf(root) }
+        if (root == null || !root.exists() || !root.isDirectory) return emptyList()
+        return listOf(root)
     }
 
     fun crawl(
         roots: List<File> = defaultScanRoots(),
-        maxFiles: Int = 500,
+        maxFiles: Int = 2000,
         onLog: (String) -> Unit = {}
     ): List<File> {
         val results = mutableListOf<File>()

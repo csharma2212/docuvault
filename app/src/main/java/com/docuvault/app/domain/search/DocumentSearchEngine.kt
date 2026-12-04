@@ -1,13 +1,62 @@
 package com.docuvault.app.domain.search
 
+import com.docuvault.app.domain.model.DocumentCategory
 import com.docuvault.app.domain.model.DocumentEntity
 import java.util.Locale
 
+enum class DocumentFileTypeFilter(val label: String) {
+    ALL("All Types"),
+    PDF("PDF"),
+    IMAGE("Image"),
+    OTHER("Docs / Other")
+}
+
+enum class DocumentSortOption(val label: String) {
+    RELEVANCE("Default"),
+    NAME_ASC("Name (A–Z)"),
+    NAME_DESC("Name (Z–A)"),
+    DATE_NEWEST("Date (Newest)"),
+    DATE_OLDEST("Date (Oldest)")
+}
+
 /**
- * Order-independent multi-term search across document filenames and extracted content summaries,
- * ranked from maximum matched terms to minimum matched terms.
+ * Order-independent multi-term search, category/file-type filtering, and sorting across
+ * document filenames and extracted content summaries.
  */
 object DocumentSearchEngine {
+
+    private val imageExtensions = setOf("jpg", "jpeg", "png")
+
+    fun matchesFileType(doc: DocumentEntity, filter: DocumentFileTypeFilter): Boolean {
+        val ext = doc.currentName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when (filter) {
+            DocumentFileTypeFilter.ALL -> true
+            DocumentFileTypeFilter.PDF -> ext == "pdf"
+            DocumentFileTypeFilter.IMAGE -> ext in imageExtensions
+            DocumentFileTypeFilter.OTHER -> ext != "pdf" && ext !in imageExtensions
+        }
+    }
+
+    fun filterAndSearch(
+        documents: List<DocumentEntity>,
+        query: String,
+        categoryFilter: DocumentCategory? = null,
+        fileTypeFilter: DocumentFileTypeFilter = DocumentFileTypeFilter.ALL,
+        sortOption: DocumentSortOption = DocumentSortOption.RELEVANCE
+    ): List<DocumentEntity> {
+        val preFiltered = documents.filter { doc ->
+            (categoryFilter == null || doc.category == categoryFilter) &&
+                matchesFileType(doc, fileTypeFilter)
+        }
+        val searched = search(preFiltered, query)
+        return when (sortOption) {
+            DocumentSortOption.RELEVANCE -> searched
+            DocumentSortOption.NAME_ASC -> searched.sortedBy { it.currentName.lowercase(Locale.ROOT) }
+            DocumentSortOption.NAME_DESC -> searched.sortedByDescending { it.currentName.lowercase(Locale.ROOT) }
+            DocumentSortOption.DATE_NEWEST -> searched.sortedByDescending { it.lastModifiedMs }
+            DocumentSortOption.DATE_OLDEST -> searched.sortedBy { it.lastModifiedMs }
+        }
+    }
 
     fun search(documents: List<DocumentEntity>, query: String): List<DocumentEntity> {
         val terms = query.trim()

@@ -3,15 +3,21 @@ package com.docuvault.app
 import com.docuvault.app.data.dedup.Sha256Deduplicator
 import com.docuvault.app.data.remote.GeminiApiKeyStore
 import com.docuvault.app.data.remote.GeminiNamingClient
+import com.docuvault.app.data.remote.GeminiNamingResult
 import com.docuvault.app.data.remote.WebDocumentStructureLookup
 import com.docuvault.app.data.storage.ProcessingStateStore
+import com.docuvault.app.data.storage.StorageCrawler
 import com.docuvault.app.worker.ApiUpgradeNotification
 import com.docuvault.app.domain.model.DocumentCategory
 import com.docuvault.app.domain.model.DocumentEntity
 import com.docuvault.app.domain.model.ProcessingProgress
+import com.docuvault.app.domain.search.DocumentFileTypeFilter
 import com.docuvault.app.domain.search.DocumentSearchEngine
+import com.docuvault.app.domain.search.DocumentSortOption
+import com.docuvault.app.domain.taxonomy.DocumentAnchorDetector
 import com.docuvault.app.domain.taxonomy.DocumentContentValidator
 import com.docuvault.app.domain.taxonomy.DocumentTaxonomyEngine
+import com.docuvault.app.domain.taxonomy.NamingConsistencyGuard
 import com.docuvault.app.domain.taxonomy.NamingQualityComparator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -328,5 +334,183 @@ class DocuVaultUnitTest {
             )
         )
         assertEquals(2, ProcessingStateStore.countApiProcessed(snapshot))
+    }
+
+    @Test
+    fun geminiFallbackModels_andFallbackConditions_areConfigured() {
+        assertEquals(
+            listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"),
+            GeminiNamingClient.FALLBACK_MODELS
+        )
+        assertTrue(GeminiNamingClient.shouldFallbackToNextModel(503, ""))
+        assertTrue(GeminiNamingClient.shouldFallbackToNextModel(429, ""))
+        assertTrue(GeminiNamingClient.shouldFallbackToNextModel(404, ""))
+        assertTrue(GeminiNamingClient.shouldFallbackToNextModel(403, "RESOURCE_EXHAUSTED"))
+        assertFalse(GeminiNamingClient.shouldFallbackToNextModel(400, "Invalid argument"))
+        assertFalse(GeminiNamingClient.shouldFallbackToNextModel(401, "Unauthorized"))
+
+        val listModelsJson = """
+            {
+              "models": [
+                {"name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-2.5-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.0-pro", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]}
+              ]
+            }
+        """.trimIndent()
+        assertEquals(
+            listOf("gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.0-pro"),
+            GeminiNamingClient.parseAvailableModels(listModelsJson)
+        )
+    }
+
+    @Test
+    fun anchorDetector_andConsistencyGuard_preventAadhaarHijackAsInsurance() {
+        val aadhaarText = """
+            Unique Identification Authority of India (UIDAI)
+            Government of India
+            Name: Chandan Sharma
+            Aadhaar No: 1234 5678 9012
+            Note: Do not share with unverified insurance or policy agents.
+        """.trimIndent()
+
+        val anchor = DocumentAnchorDetector.detectStrongAnchor(aadhaarText)
+        assertTrue(anchor != null)
+        assertEquals(DocumentCategory.IDENTITY, anchor!!.category)
+        assertEquals("Aadhaar", anchor.docType)
+
+        val local = DocumentTaxonomyEngine.classify(
+            extractedText = aadhaarText,
+            originalFileName = "doc.pdf",
+            extension = "pdf",
+            fallbackTimestampMs = 0L
+        )
+        assertEquals(DocumentCategory.IDENTITY, local.category)
+        assertTrue(local.proposedNameWithoutExt.contains("Aadhar"))
+
+        val prompt = GeminiNamingClient.buildPrompt(
+            extractedText = aadhaarText,
+            originalFileName = "doc.pdf",
+            localCandidate = local.proposedNameWithoutExt,
+            lockedCategory = anchor.category.displayName,
+            lockedDocType = anchor.docType
+        )
+        assertTrue(prompt.contains("CONFIRMED DOCUMENT TYPE: Aadhaar (Category: Identity)"))
+
+        val badLlm = GeminiNamingResult(
+            suggestedNameWithoutExt = "Chandan_Insurance_Policy_02May25",
+            category = DocumentCategory.PROPERTY,
+            subType = "Insurance",
+            reason = "Misclassified"
+        )
+        val guarded = NamingConsistencyGuard.verifyOrCorrect(aadhaarText, badLlm, local)
+        assertEquals(DocumentCategory.IDENTITY, guarded.category)
+        assertEquals(local.proposedNameWithoutExt, guarded.suggestedNameWithoutExt)
+    }
+
+    @Test
+    fun storageCrawler_includesAllUserFolders_andExcludesAndroidDirs() {
+        val root = tempFolder.newFolder("emulated")
+        val customDir = java.io.File(root, "MyInvoices").apply { mkdirs() }
+        val customFile = java.io.File(customDir, "bill.pdf").apply { writeText("bill") }
+        val androidDir = java.io.File(root, "Android/data/com.example").apply { mkdirs() }
+        java.io.File(androidDir, "cache.json").apply { writeText("{}") }
+        val androidMedia = java.io.File(root, "Android/media").apply { mkdirs() }
+        java.io.File(androidMedia, "hidden.jpg").apply { writeText("img") }
+
+        assertTrue(StorageCrawler.isExcludedDirectory(java.io.File(root, "Android")))
+        assertTrue(StorageCrawler.isExcludedDirectory(androidDir))
+        assertTrue(StorageCrawler.isExcludedDirectory(androidMedia))
+        assertFalse(StorageCrawler.isExcludedDirectory(customDir))
+
+        val found = StorageCrawler.crawl(roots = listOf(root))
+        assertEquals(listOf(customFile.absolutePath), found.map { it.absolutePath })
+    }
+
+    @Test
+    fun documentSearchEngine_filtersByCategoryAndFileType() {
+        val pdfMedical = DocumentEntity(
+            id = "1", originalPath = "/a", originalName = "a.pdf",
+            currentPath = "/a", currentName = "Chandan_LPL_LabReport_03Aug25.pdf",
+            category = DocumentCategory.MEDICAL, subType = "LabReport", aiReason = "",
+            contentSummary = "blood test", sizeBytes = 100, lastModifiedMs = 100, isRenamed = true
+        )
+        val imgIdentity = DocumentEntity(
+            id = "2", originalPath = "/b", originalName = "b.jpg",
+            currentPath = "/b", currentName = "Chandan_Aadhar_Card_01Jan25.jpg",
+            category = DocumentCategory.IDENTITY, subType = "Aadhaar", aiReason = "",
+            contentSummary = "uidai aadhaar", sizeBytes = 100, lastModifiedMs = 200, isRenamed = true
+        )
+        val imgMedical = DocumentEntity(
+            id = "3", originalPath = "/c", originalName = "c.png",
+            currentPath = "/c", currentName = "Chandan_Prescription_05May25.png",
+            category = DocumentCategory.MEDICAL, subType = "Prescription", aiReason = "",
+            contentSummary = "rx", sizeBytes = 100, lastModifiedMs = 300, isRenamed = true
+        )
+        val docs = listOf(pdfMedical, imgIdentity, imgMedical)
+
+        assertEquals(
+            listOf("1", "3"),
+            DocumentSearchEngine.filterAndSearch(docs, "", categoryFilter = DocumentCategory.MEDICAL).map { it.id }
+        )
+        assertEquals(
+            listOf("1"),
+            DocumentSearchEngine.filterAndSearch(docs, "", fileTypeFilter = DocumentFileTypeFilter.PDF).map { it.id }
+        )
+        assertEquals(
+            listOf("2", "3"),
+            DocumentSearchEngine.filterAndSearch(docs, "", fileTypeFilter = DocumentFileTypeFilter.IMAGE).map { it.id }
+        )
+        assertEquals(
+            listOf("3"),
+            DocumentSearchEngine.filterAndSearch(
+                docs,
+                query = "",
+                categoryFilter = DocumentCategory.MEDICAL,
+                fileTypeFilter = DocumentFileTypeFilter.IMAGE
+            ).map { it.id }
+        )
+        assertEquals(
+            listOf("2", "1", "3"),
+            DocumentSearchEngine.filterAndSearch(docs, "", sortOption = DocumentSortOption.NAME_ASC).map { it.id }
+        )
+        assertEquals(
+            listOf("3", "1", "2"),
+            DocumentSearchEngine.filterAndSearch(docs, "", sortOption = DocumentSortOption.NAME_DESC).map { it.id }
+        )
+        assertEquals(
+            listOf("3", "2", "1"),
+            DocumentSearchEngine.filterAndSearch(docs, "", sortOption = DocumentSortOption.DATE_NEWEST).map { it.id }
+        )
+        assertEquals(
+            listOf("1", "2", "3"),
+            DocumentSearchEngine.filterAndSearch(docs, "", sortOption = DocumentSortOption.DATE_OLDEST).map { it.id }
+        )
+    }
+
+    @Test
+    fun extractFirstName_ignoresAgeOnNextLine_andContentFingerprintMatchesRewrittenCopy() {
+        val prescription = """
+            Max Super Speciality Hospital
+            Patient Name:
+            Age: 6 Yrs  Sex: Female
+            Rx Prescription Date: 24 Nov 2026
+            Dr. Sanjay Sharma
+        """.trimIndent()
+        val result = DocumentTaxonomyEngine.classify(
+            extractedText = prescription,
+            originalFileName = "scan.pdf",
+            extension = "pdf",
+            fallbackTimestampMs = 0L
+        )
+        assertFalse(result.proposedNameWithoutExt.startsWith("Age_"))
+        assertTrue(result.proposedNameWithoutExt.contains("Max"))
+
+        val fp1 = Sha256Deduplicator.contentFingerprint(prescription)
+        val fp2 = Sha256Deduplicator.contentFingerprint(prescription.replace("\n", "   "))
+        assertTrue(fp1 != null && fp1 == fp2)
+        assertEquals(null, Sha256Deduplicator.contentFingerprint("too short"))
     }
 }

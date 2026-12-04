@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -49,6 +50,8 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,9 +90,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.docuvault.app.domain.model.DashboardUiState
+import com.docuvault.app.domain.model.DocumentCategory
 import com.docuvault.app.domain.model.DocumentEntity
 import com.docuvault.app.domain.model.DuplicateEntry
+import com.docuvault.app.domain.search.DocumentFileTypeFilter
 import com.docuvault.app.domain.search.DocumentSearchEngine
+import com.docuvault.app.domain.search.DocumentSortOption
 import com.docuvault.app.ui.components.BatchProcessingBanner
 import com.docuvault.app.ui.components.DocumentCard
 import com.docuvault.app.ui.components.DuplicateCard
@@ -752,11 +758,27 @@ private fun OrganizedTab(
     }
 
     var searchQuery by remember { mutableStateOf("") }
-    val filteredDocs = remember(docs, searchQuery) {
-        DocumentSearchEngine.search(docs, searchQuery)
+    var selectedCategory by remember { mutableStateOf<DocumentCategory?>(null) }
+    var selectedFileType by remember { mutableStateOf(DocumentFileTypeFilter.ALL) }
+    var selectedSortOption by remember { mutableStateOf(DocumentSortOption.RELEVANCE) }
+
+    val filteredDocs = remember(docs, searchQuery, selectedCategory, selectedFileType, selectedSortOption) {
+        DocumentSearchEngine.filterAndSearch(
+            documents = docs,
+            query = searchQuery,
+            categoryFilter = selectedCategory,
+            fileTypeFilter = selectedFileType,
+            sortOption = selectedSortOption
+        )
     }
-    val filteredPending = remember(pendingDocs, searchQuery) {
-        DocumentSearchEngine.search(pendingDocs, searchQuery)
+    val filteredPending = remember(pendingDocs, searchQuery, selectedCategory, selectedFileType, selectedSortOption) {
+        DocumentSearchEngine.filterAndSearch(
+            documents = pendingDocs,
+            query = searchQuery,
+            categoryFilter = selectedCategory,
+            fileTypeFilter = selectedFileType,
+            sortOption = selectedSortOption
+        )
     }
 
     LazyColumn(
@@ -814,6 +836,177 @@ private fun OrganizedTab(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+            item {
+                var typeExpanded by remember { mutableStateOf(false) }
+                var categoryExpanded by remember { mutableStateOf(false) }
+                var sortExpanded by remember { mutableStateOf(false) }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { typeExpanded = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selectedFileType != DocumentFileTypeFilter.ALL) DocuVaultColors.Primary else DocuVaultColors.Border
+                            )
+                        ) {
+                            Text(
+                                text = selectedFileType.label,
+                                fontSize = 11.sp,
+                                color = if (selectedFileType != DocumentFileTypeFilter.ALL) DocuVaultColors.Primary else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Filter by file type",
+                                tint = DocuVaultColors.TextMuted
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = typeExpanded,
+                            onDismissRequest = { typeExpanded = false }
+                        ) {
+                            DocumentFileTypeFilter.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label, fontSize = 12.sp) },
+                                    onClick = {
+                                        selectedFileType = option
+                                        typeExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { categoryExpanded = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selectedCategory != null) DocuVaultColors.AccentGreen else DocuVaultColors.Border
+                            )
+                        ) {
+                            Text(
+                                text = selectedCategory?.displayName ?: "Category",
+                                fontSize = 11.sp,
+                                color = if (selectedCategory != null) DocuVaultColors.AccentGreen else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Filter by category",
+                                tint = DocuVaultColors.TextMuted
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = categoryExpanded,
+                            onDismissRequest = { categoryExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("All Categories", fontSize = 12.sp) },
+                                onClick = {
+                                    selectedCategory = null
+                                    categoryExpanded = false
+                                }
+                            )
+                            DocumentCategory.entries.forEach { category ->
+                                DropdownMenuItem(
+                                    text = { Text(category.displayName, fontSize = 12.sp) },
+                                    onClick = {
+                                        selectedCategory = category
+                                        categoryExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { sortExpanded = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selectedSortOption != DocumentSortOption.RELEVANCE) DocuVaultColors.AccentPurple else DocuVaultColors.Border
+                            )
+                        ) {
+                            Text(
+                                text = if (selectedSortOption == DocumentSortOption.RELEVANCE) "Sort" else selectedSortOption.label,
+                                fontSize = 11.sp,
+                                color = if (selectedSortOption != DocumentSortOption.RELEVANCE) DocuVaultColors.AccentPurple else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Sort documents",
+                                tint = DocuVaultColors.TextMuted
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sortExpanded,
+                            onDismissRequest = { sortExpanded = false }
+                        ) {
+                            DocumentSortOption.entries.forEach { sortOpt ->
+                                DropdownMenuItem(
+                                    text = { Text(sortOpt.label, fontSize = 12.sp) },
+                                    onClick = {
+                                        selectedSortOption = sortOpt
+                                        sortExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (docs.isNotEmpty() && filteredDocs.isEmpty() && (selectedCategory != null || selectedFileType != DocumentFileTypeFilter.ALL || searchQuery.isNotBlank())) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DocuVaultColors.Surface1)
+                        .border(1.dp, DocuVaultColors.Border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "No processed files match the active filter.",
+                        color = DocuVaultColors.TextMuted,
+                        fontSize = 12.sp
+                    )
+                    TextButton(
+                        onClick = {
+                            searchQuery = ""
+                            selectedCategory = null
+                            selectedFileType = DocumentFileTypeFilter.ALL
+                            selectedSortOption = DocumentSortOption.RELEVANCE
+                        }
+                    ) {
+                        Text("Clear", color = DocuVaultColors.Primary, fontSize = 12.sp)
+                    }
+                }
             }
         }
 

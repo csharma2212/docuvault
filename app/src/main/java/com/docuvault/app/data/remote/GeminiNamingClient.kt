@@ -22,7 +22,9 @@ data class GeminiNamingCallResult(
     val naming: GeminiNamingResult?,
     val promptSent: String,
     val rawResponse: String,
-    val isQuotaExhausted: Boolean = false
+    val isQuotaExhausted: Boolean = false,
+    val isServiceUnavailable: Boolean = false,
+    val modelUsed: String? = null
 )
 
 /**
@@ -31,18 +33,120 @@ data class GeminiNamingCallResult(
  */
 object GeminiNamingClient {
 
-    private const val MODEL_URL =
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
+    internal const val PRIMARY_MODEL = "gemini-3.8-flash"
+
+    internal val FALLBACK_MODELS = listOf(
+        PRIMARY_MODEL,
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash"
+    )
+
+    private const val LIST_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+    private const val MODEL_CACHE_TTL_MS = 3_600_000L
+
+    @Volatile
+    private var cachedModelsKeyHash: Int = 0
+
+    @Volatile
+    private var cachedModelsAtMs: Long = 0L
+
+    @Volatile
+    private var cachedDiscoveredModels: List<String> = emptyList()
+
+    internal fun modelEndpoint(model: String): String =
+        "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+
+    internal fun shouldFallbackToNextModel(httpCode: Int, errorBody: String): Boolean {
+        return httpCode == 429 ||
+            httpCode == 503 ||
+            httpCode == 404 ||
+            isQuotaExhaustedResponse(httpCode, errorBody)
+    }
+
+    internal fun parseAvailableModels(rawJson: String): List<String> {
+        val excludedTokens = listOf("embedding", "tts", "image", "audio", "live", "robotics", "computer-use", "veo", "imagen", "aqa")
+        return try {
+            val modelsArray = JSONObject(rawJson).optJSONArray("models") ?: return emptyList()
+            val candidates = mutableListOf<String>()
+            for (i in 0 until modelsArray.length()) {
+                val obj = modelsArray.optJSONObject(i) ?: continue
+                val id = obj.optString("name").removePrefix("models/").trim()
+                if (!id.startsWith("gemini-", ignoreCase = true)) continue
+                if (excludedTokens.any { id.contains(it, ignoreCase = true) }) continue
+
+                val methods = obj.optJSONArray("supportedGenerationMethods") ?: continue
+                var supportsGenerate = false
+                for (m in 0 until methods.length()) {
+                    if (methods.optString(m) == "generateContent") {
+                        supportsGenerate = true
+                        break
+                    }
+                }
+                if (supportsGenerate) {
+                    candidates.add(id)
+                }
+            }
+            val flashModels = candidates.filter { it.contains("flash", ignoreCase = true) }.sortedDescending()
+            val otherModels = candidates.filterNot { it.contains("flash", ignoreCase = true) }.sortedDescending()
+            (flashModels + otherModels).distinct()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun discoverFallbackModels(apiKey: String): List<String> {
+        val keyHash = apiKey.trim().hashCode()
+        val now = System.currentTimeMillis()
+        if (cachedModelsKeyHash == keyHash &&
+            cachedDiscoveredModels.isNotEmpty() &&
+            now - cachedModelsAtMs < MODEL_CACHE_TTL_MS
+        ) {
+            return cachedDiscoveredModels
+        }
+
+        val discovered = runCatching {
+            val url = URL("$LIST_MODELS_URL?key=${apiKey.trim()}")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 10_000
+            }
+            if (conn.responseCode in 200..299) {
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                parseAvailableModels(text)
+            } else {
+                emptyList()
+            }
+        }.getOrDefault(emptyList())
+
+        val resolved = (discovered.ifEmpty { FALLBACK_MODELS })
+            .filterNot { it.equals(PRIMARY_MODEL, ignoreCase = true) }
+            .distinct()
+
+        if (discovered.isNotEmpty()) {
+            cachedModelsKeyHash = keyHash
+            cachedModelsAtMs = now
+            cachedDiscoveredModels = resolved
+            Log.i("GeminiNaming", "Discovered live Gemini fallback models: $resolved")
+        }
+        return resolved
+    }
 
     internal fun buildPrompt(
         extractedText: String,
         originalFileName: String,
-        localCandidate: String
+        localCandidate: String,
+        lockedCategory: String? = null,
+        lockedDocType: String? = null
     ): String {
         val summarySent = extractedText.take(3000)
         return buildString {
             appendLine("You are a document naming assistant for an Android file organizer.")
             appendLine("MAIN INTENTION: The generated filename MUST accurately reflect the actual contents of the document (its true subject/person/object, issuing organization/agency/clinic, specific document type, and key date), rather than generic words or the old filename.")
+            if (!lockedDocType.isNullOrBlank() && !lockedCategory.isNullOrBlank()) {
+                appendLine("CONFIRMED DOCUMENT TYPE: $lockedDocType (Category: $lockedCategory). Do NOT reclassify this as another category or document type; extract the person/object, issuer/clinic, and date matching $lockedDocType.")
+            }
             appendLine("Analyze the extracted text and return JSON with keys: suggested_name, category, sub_type, reason.")
             appendLine("Naming convention (NO file extension, underscore _ between PascalCase tokens):")
             appendLine("Template: <PersonFirstNameOrObject>_<ShortIssuerOrClinic>_<ShortDocType>_<DDMMMYY>")
@@ -74,19 +178,25 @@ object GeminiNamingClient {
         apiKey: String,
         extractedText: String,
         originalFileName: String,
-        localCandidate: String
+        localCandidate: String,
+        lockedCategory: String? = null,
+        lockedDocType: String? = null
     ): GeminiNamingResult? = suggestFilenameWithTrace(
         apiKey = apiKey,
         extractedText = extractedText,
         originalFileName = originalFileName,
-        localCandidate = localCandidate
+        localCandidate = localCandidate,
+        lockedCategory = lockedCategory,
+        lockedDocType = lockedDocType
     ).naming
 
     suspend fun suggestFilenameWithTrace(
         apiKey: String,
         extractedText: String,
         originalFileName: String,
-        localCandidate: String
+        localCandidate: String,
+        lockedCategory: String? = null,
+        lockedDocType: String? = null
     ): GeminiNamingCallResult = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext GeminiNamingCallResult(
@@ -105,7 +215,9 @@ object GeminiNamingClient {
         val prompt = buildPrompt(
             extractedText = extractedText,
             originalFileName = originalFileName,
-            localCandidate = localCandidate
+            localCandidate = localCandidate,
+            lockedCategory = lockedCategory,
+            lockedDocType = lockedDocType
         )
 
         val body = JSONObject().apply {
@@ -126,12 +238,17 @@ object GeminiNamingClient {
             )
         }
 
-        val backoffMs = listOf(4000L, 8000L)
-        var lastError = "No response"
-        var lastQuotaExhausted = false
-        for (attempt in 0..backoffMs.size) {
+        val errors = mutableListOf<String>()
+        var anyQuotaExhausted = false
+        var anyServiceUnavailable = false
+
+        val modelsQueue = ArrayDeque<String>().apply { add(PRIMARY_MODEL) }
+        var fallbacksLoaded = false
+
+        while (modelsQueue.isNotEmpty()) {
+            val model = modelsQueue.removeFirst()
             try {
-                val url = URL("$MODEL_URL?key=${apiKey.trim()}")
+                val url = URL("${modelEndpoint(model)}?key=${apiKey.trim()}")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 10_000
@@ -145,50 +262,62 @@ object GeminiNamingClient {
                 val code = conn.responseCode
                 if (code in 200..299) {
                     val responseText = conn.inputStream.bufferedReader().use { it.readText() }
-                    Log.d("GeminiNaming", "RESPONSE [$originalFileName]: ${responseText.take(500).replace('\n', ' ')}")
+                    Log.d("GeminiNaming", "RESPONSE [$originalFileName] ($model): ${responseText.take(500).replace('\n', ' ')}")
                     return@withContext GeminiNamingCallResult(
                         naming = parseGeminiResponse(responseText),
                         promptSent = prompt,
-                        rawResponse = responseText,
-                        isQuotaExhausted = false
+                        rawResponse = "Model: $model\n$responseText",
+                        isQuotaExhausted = false,
+                        isServiceUnavailable = false,
+                        modelUsed = model
                     )
                 }
 
                 val errBody = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
-                lastError = "HTTP $code: $errBody"
-                lastQuotaExhausted = isQuotaExhaustedResponse(code, errBody)
-                Log.w("GeminiNaming", "ERROR [$originalFileName] HTTP $code (attempt ${attempt + 1}): ${errBody.take(300)}")
+                val errLine = "[$model] HTTP $code: $errBody"
+                errors.add(errLine)
+                Log.w("GeminiNaming", "ERROR [$originalFileName] $errLine")
 
-                if ((code == 429 || code == 503) && attempt < backoffMs.size) {
-                    delay(backoffMs[attempt])
+                val quotaHit = isQuotaExhaustedResponse(code, errBody)
+                if (quotaHit) anyQuotaExhausted = true
+                if (code == 503 || code == 404) anyServiceUnavailable = true
+
+                if (shouldFallbackToNextModel(code, errBody)) {
+                    if (!fallbacksLoaded) {
+                        fallbacksLoaded = true
+                        discoverFallbackModels(apiKey).forEach { modelsQueue.addLast(it) }
+                    }
                     continue
                 }
                 return@withContext GeminiNamingCallResult(
                     naming = null,
                     promptSent = prompt,
-                    rawResponse = lastError,
-                    isQuotaExhausted = lastQuotaExhausted
+                    rawResponse = errors.joinToString("\n"),
+                    isQuotaExhausted = false,
+                    isServiceUnavailable = false
                 )
             } catch (e: Exception) {
-                lastError = "Exception: ${e.message}"
-                Log.e("GeminiNaming", "EXCEPTION [$originalFileName] (attempt ${attempt + 1}): ${e.message}")
-                if (attempt < backoffMs.size) {
-                    delay(backoffMs[attempt])
-                    continue
+                val errLine = "[$model] Exception: ${e.message}"
+                errors.add(errLine)
+                Log.e("GeminiNaming", "EXCEPTION [$originalFileName] $errLine")
+                anyServiceUnavailable = true
+                if (!fallbacksLoaded) {
+                    fallbacksLoaded = true
+                    discoverFallbackModels(apiKey).forEach { modelsQueue.addLast(it) }
                 }
-                return@withContext GeminiNamingCallResult(
-                    naming = null,
-                    promptSent = prompt,
-                    rawResponse = lastError,
-                    isQuotaExhausted = lastQuotaExhausted
-                )
             }
+        }
+
+        // Brief backoff only if every model hit 429/503 without succeeding
+        if (anyQuotaExhausted || anyServiceUnavailable) {
+            delay(2000L)
         }
         return@withContext GeminiNamingCallResult(
             naming = null,
             promptSent = prompt,
-            rawResponse = lastError,
-            isQuotaExhausted = lastQuotaExhausted
+            rawResponse = errors.joinToString("\n").ifBlank { "No response" },
+            isQuotaExhausted = anyQuotaExhausted,
+            isServiceUnavailable = !anyQuotaExhausted && anyServiceUnavailable
         )
     }
 
@@ -201,8 +330,20 @@ object GeminiNamingClient {
                 .getJSONArray("parts")
                 .getJSONObject(0)
                 .getString("text")
+            parseJsonPayload(text)
+        } catch (_: Exception) {
+            null
+        }
+    }
 
-            val parsed = JSONObject(text)
+    internal fun parseJsonPayload(jsonText: String): GeminiNamingResult? {
+        return try {
+            val trimmed = jsonText.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val parsed = JSONObject(trimmed)
             val rawName = parsed.optString("suggested_name")
                 .substringBeforeLast('.')
                 .replace(Regex("""[^A-Za-z0-9_\-]"""), "_")

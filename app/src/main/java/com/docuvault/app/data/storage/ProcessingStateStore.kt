@@ -121,7 +121,9 @@ object ProcessingStateStore {
         source: String,
         extractedText: String,
         apiPrompt: String? = null,
-        apiResponse: String? = null
+        apiResponse: String? = null,
+        categoryName: String? = null,
+        contentHash: String? = null
     ) {
         if (!oldPath.isNullOrBlank() && oldPath != finalFile.absolutePath) {
             snapshot.fileSummariesMap.remove(oldPath)
@@ -131,6 +133,8 @@ object ProcessingStateStore {
             put("renamedName", finalFile.name)
             put("source", source)
             put("summary", extractedText.replace(Regex("\\s+"), " ").trim().take(400))
+            if (!categoryName.isNullOrBlank()) put("category", categoryName)
+            if (!contentHash.isNullOrBlank()) put("contentHash", contentHash)
             if (!apiPrompt.isNullOrBlank()) put("apiPrompt", apiPrompt)
             if (!apiResponse.isNullOrBlank()) put("apiResponse", apiResponse)
         }
