@@ -1,22 +1,48 @@
 package com.docuvault.app.data.storage
 
 import android.content.Context
+import com.docuvault.app.data.remote.GeminiApiKeyStore
+import com.docuvault.app.worker.ApiUpgradeWorker
 import java.io.File
 
 /**
- * Performs a one-time cleanup of earlier app-internal data when updating to versionCode 2.
+ * Performs a one-time reset of previously processed files and app-internal data
+ * when updating to versionCode 3 (v1.2.0 offline-only release).
  * Subsequent launches skip cleanup so active state is preserved.
  */
 object AppStorageMigration {
 
     private const val MIGRATION_PREFS = "docuvault_migration_prefs"
-    private const val KEY_CLEANED_V2 = "cleaned_for_version_2"
+    private const val KEY_CLEANED_V3 = "cleaned_for_version_3"
 
     fun runOneTimeCleanupIfNeeded(context: Context): Boolean {
         val prefs = context.getSharedPreferences(MIGRATION_PREFS, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_CLEANED_V2, false)) {
+        if (prefs.getBoolean(KEY_CLEANED_V3, false)) {
             return false
         }
+
+        // Revert any previously renamed files (and paired back sides) before clearing state.
+        runCatching {
+            val snapshot = ProcessingStateStore.load(context)
+            snapshot.fileSummariesMap.forEach { (path, json) ->
+                val file = File(path)
+                val originalName = json.optString("originalName", "")
+                if (file.exists() && originalName.isNotBlank() && file.name != originalName) {
+                    PhysicalRenamer.revertRename(context, file, originalName)
+                }
+                val backPath = json.optString("backPath", "")
+                val backOriginalName = json.optString("backOriginalName", "")
+                if (backPath.isNotBlank() && backOriginalName.isNotBlank()) {
+                    val backFile = File(backPath)
+                    if (backFile.exists() && backFile.name != backOriginalName) {
+                        PhysicalRenamer.revertRename(context, backFile, backOriginalName)
+                    }
+                }
+            }
+        }
+
+        runCatching { ApiUpgradeWorker.cancel(context) }
+        runCatching { GeminiApiKeyStore.clearApiKey(context) }
 
         deleteChildren(context.cacheDir)
         deleteChildren(context.codeCacheDir)
@@ -32,7 +58,7 @@ object AppStorageMigration {
             }
         }
 
-        prefs.edit().putBoolean(KEY_CLEANED_V2, true).commit()
+        prefs.edit().putBoolean(KEY_CLEANED_V3, true).commit()
         return true
     }
 

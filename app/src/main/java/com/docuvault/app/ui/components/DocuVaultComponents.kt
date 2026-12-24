@@ -59,7 +59,7 @@ fun MetricRow(
     ) {
         MetricCard("Target Files", totalFiles.toString(), DocuVaultColors.Primary, Modifier.weight(1f))
         MetricCard("Renamed", renamedFiles.toString(), DocuVaultColors.AccentGreen, Modifier.weight(1f))
-        MetricCard("Pending AI", pendingFiles.toString(), DocuVaultColors.AccentAmber, Modifier.weight(1f))
+        MetricCard("Pending", pendingFiles.toString(), DocuVaultColors.AccentAmber, Modifier.weight(1f))
     }
 }
 

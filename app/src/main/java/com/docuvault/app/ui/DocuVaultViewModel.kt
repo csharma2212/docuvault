@@ -102,11 +102,13 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         val cleaned = AppStorageMigration.runOneTimeCleanupIfNeeded(application)
         if (cleaned) {
-            appendLog("[Migration] One-time app storage cleanup completed for v1.1.0.")
+            appendLog("[Migration] One-time reset of previously processed files completed for v1.2.0.")
         }
+        ApiUpgradeWorker.cancel(application)
+        GeminiApiKeyStore.clearApiKey(application)
         loadPersistedSets()
         restorePersistedDocuments()
-        _hasApiKey.value = GeminiApiKeyStore.hasApiKey(application)
+        _hasApiKey.value = false
         refreshPermissions(application)
     }
 
@@ -692,11 +694,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 extension = file.extension,
                 fallbackTimestampMs = file.lastModified()
             )
-            val apiKey = if (useApiProcessing) {
-                GeminiApiKeyStore.getApiKey(ctx).orEmpty()
-            } else {
-                ""
-            }
+            val apiKey = ""
 
             val originalBackName = backFile?.let { bf ->
                 fileSummariesMap[file.absolutePath]
@@ -1021,8 +1019,8 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         currentPath = file.absolutePath,
                         currentName = file.name,
                         category = localResult.category,
-                        subType = "Pending AI",
-                        aiReason = "Insufficient offline data. Add Gemini API key in Settings to rename.",
+                        subType = "Pending",
+                        aiReason = "Insufficient offline text to rename automatically.",
                         contentSummary = cleanSummary,
                         sizeBytes = file.length() + (backFile?.length() ?: 0L),
                         lastModifiedMs = file.lastModified(),
@@ -1034,7 +1032,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         originalBackName = originalBackName
                     )
                 )
-                appendLog("⏳ Pending AI [${file.name}]: Insufficient offline data (configure API key in Settings).")
+                appendLog("⏳ Pending [${file.name}]: Insufficient offline text.")
             }
         }
 
@@ -1061,31 +1059,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             pendingDocuments = pendingDocs
         )
         lastPromptedPendingSignature = pendingDocs.map { it.currentPath }.toSet()
-
-        val remainingForApi = postRenameFiles.filter { file ->
-            val state = resolveFileState(file)
-            state != ProcessingStateStore.STATE_API &&
-                file.absolutePath !in revertedPaths &&
-                file.absolutePath !in invalidPaths &&
-                file.absolutePath !in duplicatePaths
-        }
-        if (useApiProcessing && GeminiApiKeyStore.hasApiKey(ctx) && remainingForApi.isNotEmpty()) {
-            val apiProcessedCount = processedStatusMap.values.count { it == ProcessingStateStore.STATE_API }
-            val delayMinutes = if (geminiServiceUnavailable && !geminiQuotaExpired) {
-                ApiUpgradeWorker.SERVICE_UNAVAILABLE_DELAY_MINUTES
-            } else {
-                java.util.concurrent.TimeUnit.HOURS.toMinutes(ApiUpgradeWorker.RETRY_DELAY_HOURS)
-            }
-            ApiUpgradeWorker.schedule(
-                context = ctx,
-                apiProcessedCount = apiProcessedCount,
-                pendingForApiCount = remainingForApi.size,
-                delayMinutes = delayMinutes
-            )
-            appendLog("⏱️ Scheduled background API upgrade timer (${delayMinutes}m) until all files are API-renamed.")
-        } else if (useApiProcessing && remainingForApi.isEmpty()) {
-            ApiUpgradeWorker.cancel(ctx)
-        }
+        ApiUpgradeWorker.cancel(ctx)
 
         showToast("✓ Organized ${currentDocs.count { it.isRenamed }} file(s). Pending: ${pendingDocs.size}.")
     }
@@ -1103,14 +1077,10 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         if (pendingCount > 0) _processingChoiceRequired.value = true
     }
 
-    fun startProcessing(useApiProcessing: Boolean) {
+    fun startProcessing(useApiProcessing: Boolean = false) {
         if (_uiState.value is DashboardUiState.ProcessingBatch) return
         if (!_hasStoragePermission.value) {
             showToast("Grant storage access before processing documents.")
-            return
-        }
-        if (useApiProcessing && !GeminiApiKeyStore.hasApiKey(getApplication())) {
-            showToast("Add an API key in Settings before API processing.")
             return
         }
 
@@ -1128,9 +1098,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             documents = documents,
             pendingDocuments = pendingDocuments
         )
-        appendLog(if (useApiProcessing) "[Processing] API-assisted processing started." else "[Processing] Local-only processing started.")
+        appendLog("[Processing] Offline processing started.")
         viewModelScope.launch {
-            scanAndProcessDelta(useApiProcessing)
+            scanAndProcessDelta(useApiProcessing = false)
         }
     }
 

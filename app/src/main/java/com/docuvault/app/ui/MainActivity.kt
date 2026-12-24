@@ -381,7 +381,7 @@ fun DocuVaultApp(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "Local + API",
+                                text = "Offline Only",
                                 fontSize = 10.sp,
                                 color = DocuVaultColors.AccentGreen,
                                 fontWeight = FontWeight.SemiBold
@@ -475,25 +475,9 @@ fun DocuVaultApp(
 
     if (showSettingsDialog) {
         SettingsDialog(
-            hasApiKey = hasApiKey,
             hasStoragePermission = hasStoragePermission,
             isProcessing = isProcessing,
-            apiProcessingRequested = apiProcessingRequested,
-            onDismiss = {
-                showSettingsDialog = false
-                apiProcessingRequested = false
-            },
-            onGetFreeKeyClick = onOpenAiStudioKeyPage,
-            onSaveApiKey = {
-                if (viewModel.saveApiKey(it)) {
-                    showSettingsDialog = false
-                    if (apiProcessingRequested) {
-                        apiProcessingRequested = false
-                        viewModel.startProcessing(useApiProcessing = true)
-                    }
-                }
-            },
-            onClearApiKey = { viewModel.clearApiKey() },
+            onDismiss = { showSettingsDialog = false },
             onRequestStoragePermission = {
                 showSettingsDialog = false
                 requestPermissions()
@@ -517,7 +501,7 @@ fun DocuVaultApp(
             title = { Text("Documents Collected", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "$pendingCount document(s) are ready. Choose how DocuVault should process and rename them.",
+                    "$pendingCount document(s) are ready for offline processing and renaming.",
                     color = DocuVaultColors.TextMuted,
                     fontSize = 13.sp
                 )
@@ -530,25 +514,12 @@ fun DocuVaultApp(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = DocuVaultColors.Primary)
                 ) {
-                    Text("Process Locally", color = Color(0xFF030712))
+                    Text("Process Offline", color = Color(0xFF030712))
                 }
             },
             dismissButton = {
-                Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = {
-                        viewModel.dismissProcessingChoice()
-                        if (hasApiKey) {
-                            viewModel.startProcessing(useApiProcessing = true)
-                        } else {
-                            apiProcessingRequested = true
-                            showSettingsDialog = true
-                        }
-                    }) {
-                        Text("Use API", color = DocuVaultColors.Primary)
-                    }
-                    TextButton(onClick = { viewModel.dismissProcessingChoice() }) {
-                        Text("Later", color = DocuVaultColors.TextMuted)
-                    }
+                TextButton(onClick = { viewModel.dismissProcessingChoice() }) {
+                    Text("Later", color = DocuVaultColors.TextMuted)
                 }
             }
         )
@@ -585,20 +556,12 @@ fun DocuVaultApp(
 
 @Composable
 private fun SettingsDialog(
-    hasApiKey: Boolean,
     hasStoragePermission: Boolean,
     isProcessing: Boolean,
-    apiProcessingRequested: Boolean,
     onDismiss: () -> Unit,
-    onGetFreeKeyClick: () -> Unit,
-    onSaveApiKey: (String) -> Unit,
-    onClearApiKey: () -> Unit,
     onRequestStoragePermission: () -> Unit,
     onRequestClearAppData: () -> Unit
 ) {
-    var apiKeyInput by remember { mutableStateOf("") }
-    var showKey by remember { mutableStateOf(false) }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DocuVaultColors.Surface1,
@@ -608,67 +571,16 @@ private fun SettingsDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = if (hasApiKey) {
-                        "Google AI Studio API Key (Configured)"
-                    } else if (apiProcessingRequested) {
-                        "Enter a Google AI Studio API key to start API-assisted processing"
-                    } else {
-                        "Google AI Studio API Key (Used when you choose API-assisted processing)"
-                    },
-                    color = if (hasApiKey) DocuVaultColors.AccentGreen else DocuVaultColors.Primary,
+                    text = "Offline Processing Mode",
+                    color = DocuVaultColors.AccentGreen,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                OutlinedTextField(
-                    value = apiKeyInput,
-                    onValueChange = { apiKeyInput = it },
-                    placeholder = { Text("Paste AIza... API key", fontSize = 12.sp) },
-                    singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showKey = !showKey }) {
-                            Icon(
-                                imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Toggle key visibility",
-                                tint = DocuVaultColors.TextMuted
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = "All OCR, classification, and file renaming run 100% offline on your device.",
+                    color = DocuVaultColors.TextMuted,
+                    fontSize = 11.sp
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onGetFreeKeyClick,
-                        border = BorderStroke(1.dp, DocuVaultColors.Primary),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Get Free Key", color = DocuVaultColors.Primary, fontSize = 11.sp)
-                    }
-                    Button(
-                        onClick = { onSaveApiKey(apiKeyInput) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = DocuVaultColors.Primary,
-                            contentColor = Color(0xFF030712)
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            if (apiProcessingRequested) "Save & Start" else "Save Key",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                if (hasApiKey) {
-                    TextButton(onClick = onClearApiKey) {
-                        Text("Remove Saved API Key", color = DocuVaultColors.AccentAmber, fontSize = 11.sp)
-                    }
-                }
 
                 OutlinedButton(
                     onClick = onRequestStoragePermission,
@@ -1074,7 +986,7 @@ private fun OrganizedTab(
                     modifier = Modifier.fillMaxWidth(),
                     border = BorderStroke(1.dp, DocuVaultColors.Primary)
                 ) {
-                    Text("Choose Processing Method", color = DocuVaultColors.Primary)
+                    Text("Process Offline", color = DocuVaultColors.Primary)
                 }
             }
             items(filteredPending, key = { "pending_${it.id}" }) { doc ->
