@@ -5,10 +5,13 @@ import com.docuvault.app.domain.model.DocumentEntity
 import java.util.Locale
 
 enum class DocumentFileTypeFilter(val label: String) {
-    ALL("All Types"),
-    PDF("PDF"),
+    ALL("All"),
     IMAGE("Image"),
-    OTHER("Docs / Other")
+    PDF("PDF"),
+    JSON("JSON"),
+    DOCX("DOCX"),
+    XLSX("XLSX"),
+    OTHER("Other")
 }
 
 enum class DocumentSortOption(val label: String) {
@@ -26,14 +29,45 @@ enum class DocumentSortOption(val label: String) {
 object DocumentSearchEngine {
 
     private val imageExtensions = setOf("jpg", "jpeg", "png")
+    private val docxExtensions = setOf("docx", "doc")
+    private val xlsxExtensions = setOf("xlsx", "xls")
 
-    fun matchesFileType(doc: DocumentEntity, filter: DocumentFileTypeFilter): Boolean {
-        val ext = doc.currentName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    fun matchesExtension(ext: String, filter: DocumentFileTypeFilter): Boolean {
         return when (filter) {
             DocumentFileTypeFilter.ALL -> true
-            DocumentFileTypeFilter.PDF -> ext == "pdf"
             DocumentFileTypeFilter.IMAGE -> ext in imageExtensions
-            DocumentFileTypeFilter.OTHER -> ext != "pdf" && ext !in imageExtensions
+            DocumentFileTypeFilter.PDF -> ext == "pdf"
+            DocumentFileTypeFilter.JSON -> ext == "json"
+            DocumentFileTypeFilter.DOCX -> ext in docxExtensions
+            DocumentFileTypeFilter.XLSX -> ext in xlsxExtensions
+            DocumentFileTypeFilter.OTHER -> ext != "pdf" &&
+                ext !in imageExtensions &&
+                ext != "json" &&
+                ext !in docxExtensions &&
+                ext !in xlsxExtensions
+        }
+    }
+
+    fun matchesFileType(doc: DocumentEntity, filter: DocumentFileTypeFilter): Boolean {
+        if (filter == DocumentFileTypeFilter.ALL) return true
+        val primaryExt = doc.currentName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (matchesExtension(primaryExt, filter)) return true
+        val companionExt = doc.pdfPath?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
+        return companionExt != null && matchesExtension(companionExt, filter)
+    }
+
+    /**
+     * Resolves the preferred file path for [doc] matching the active [filter] tab
+     * (e.g. PDF tab -> .pdf path, Image tab -> .png/.jpg path).
+     */
+    fun resolveDisplayPathForFilter(doc: DocumentEntity, filter: DocumentFileTypeFilter): String {
+        val companion = doc.pdfPath?.takeIf { it.isNotBlank() } ?: return doc.currentPath
+        val primaryExt = doc.currentName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val companionExt = companion.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when {
+            filter == DocumentFileTypeFilter.PDF && companionExt == "pdf" -> companion
+            filter == DocumentFileTypeFilter.IMAGE && companionExt in imageExtensions && primaryExt !in imageExtensions -> companion
+            else -> doc.currentPath
         }
     }
 

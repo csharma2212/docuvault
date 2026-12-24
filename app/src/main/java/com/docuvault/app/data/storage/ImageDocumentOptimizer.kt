@@ -97,8 +97,28 @@ object ImageDocumentOptimizer {
     }
 
     /**
+     * Merges [front] and [back] upright bitmaps vertically into a single upright (0°) bitmap.
+     */
+    private fun mergeFrontAndBackVertically(front: Bitmap, back: Bitmap): Bitmap {
+        val dividerHeight = 12
+        val targetWidth = maxOf(front.width, back.width)
+        val totalHeight = front.height + dividerHeight + back.height
+        val merged = Bitmap.createBitmap(targetWidth, totalHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(merged)
+        canvas.drawColor(Color.WHITE)
+        val frontLeft = (targetWidth - front.width) / 2f
+        val backLeft = (targetWidth - back.width) / 2f
+        canvas.drawBitmap(front, frontLeft, 0f, null)
+        val dividerPaint = Paint().apply { color = Color.LTGRAY }
+        canvas.drawRect(0f, front.height.toFloat(), targetWidth.toFloat(), (front.height + dividerHeight).toFloat(), dividerPaint)
+        canvas.drawBitmap(back, backLeft, (front.height + dividerHeight).toFloat(), null)
+        return merged
+    }
+
+    /**
      * Generates upright (orientation 0) PNG and PDF versions of [frontFile] (and optional [backFile]),
      * both optimized to < 2 MB, in [frontFile.parentFile].
+     * When [backFile] is provided, front and back are merged into 1 single PNG and 1 single 2-page PDF.
      */
     fun prepareOptimizedPngAndPdf(
         context: Context,
@@ -109,41 +129,34 @@ object ImageDocumentOptimizer {
         val parentDir = frontFile.parentFile ?: return null
         val frontBitmap = decodeUprightBitmap(frontFile) ?: return null
         val backBitmap = backFile?.let { decodeUprightBitmap(it) }
+        val mergedPngBitmap = if (backBitmap != null) {
+            mergeFrontAndBackVertically(frontBitmap, backBitmap)
+        } else {
+            null
+        }
 
         val scanPaths = mutableListOf<String>()
         return try {
-            val targetFrontName = if (backBitmap != null) "${baseNameWithoutExt}_Front" else baseNameWithoutExt
-            val targetFrontPng = resolveTargetFile(parentDir, targetFrontName, "png", frontFile)
-            val frontPngOk = writeOptimizedPng(frontBitmap, targetFrontPng)
-            if (!frontPngOk) return null
-
-            var targetBackPng: File? = null
-            if (backFile != null && backBitmap != null) {
-                val resolvedBack = resolveTargetFile(parentDir, "${baseNameWithoutExt}_Back", "png", backFile)
-                if (writeOptimizedPng(backBitmap, resolvedBack)) {
-                    targetBackPng = resolvedBack
-                }
-            }
+            val targetPng = resolveTargetFile(parentDir, baseNameWithoutExt, "png", frontFile)
+            val pngOk = writeOptimizedPng(mergedPngBitmap ?: frontBitmap, targetPng)
+            if (!pngOk) return null
 
             val targetPdf = resolveTargetFile(parentDir, baseNameWithoutExt, "pdf", null)
             val pages = listOfNotNull(frontBitmap, backBitmap)
             val pdfOk = writeOptimizedPdf(pages, targetPdf)
             val finalPdf = if (pdfOk) targetPdf else null
 
-            // Remove old source files if replaced by new .png paths
-            if (frontFile.absolutePath != targetFrontPng.absolutePath && frontFile.exists()) {
+            // Remove old source files if replaced by the single merged PNG
+            if (frontFile.absolutePath != targetPng.absolutePath && frontFile.exists()) {
                 scanPaths.add(frontFile.absolutePath)
                 frontFile.delete()
             }
-            if (backFile != null && targetBackPng != null &&
-                backFile.absolutePath != targetBackPng.absolutePath && backFile.exists()
-            ) {
+            if (backFile != null && backFile.absolutePath != targetPng.absolutePath && backFile.exists()) {
                 scanPaths.add(backFile.absolutePath)
                 backFile.delete()
             }
 
-            scanPaths.add(targetFrontPng.absolutePath)
-            targetBackPng?.let { scanPaths.add(it.absolutePath) }
+            scanPaths.add(targetPng.absolutePath)
             finalPdf?.let { scanPaths.add(it.absolutePath) }
 
             MediaScannerConnection.scanFile(
@@ -155,11 +168,12 @@ object ImageDocumentOptimizer {
             }
 
             OptimizedImageOutputs(
-                pngFrontFile = targetFrontPng,
-                pngBackFile = targetBackPng,
+                pngFrontFile = targetPng,
+                pngBackFile = null,
                 pdfFile = finalPdf
             )
         } finally {
+            mergedPngBitmap?.recycle()
             frontBitmap.recycle()
             backBitmap?.recycle()
         }

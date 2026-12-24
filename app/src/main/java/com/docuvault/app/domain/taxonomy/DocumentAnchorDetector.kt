@@ -26,6 +26,9 @@ object DocumentAnchorDetector {
 
         val candidates = listOf(
             scoreBirthCertificate(extractedText, header),
+            scoreAadhaarUpdateForm(extractedText, header),
+            scorePoliceVerification(extractedText, header),
+            scoreUtilityBill(extractedText, header),
             scoreAadhaar(extractedText, header),
             scorePan(extractedText, header),
             scorePassport(extractedText, header),
@@ -75,6 +78,64 @@ object DocumentAnchorDetector {
         )
     }
 
+    private fun scoreAadhaarUpdateForm(text: String, header: String): DocumentAnchorMatch {
+        var score = 0
+        score += scorePhrase(text, header, "aadhaar enrolment/update", 110)
+        score += scorePhrase(text, header, "aadhaar update form", 110)
+        score += scorePhrase(text, header, "aadhar update form", 110)
+        score += scorePhrase(text, header, "aadhaar update", 85)
+        score += scorePhrase(text, header, "aadhar update", 85)
+        score += scorePhrase(text, header, "enrolment/update form", 90)
+        score += scorePhrase(text, header, "demographic update", 75)
+        score += scorePhrase(text, header, "update/correction", 75)
+        return DocumentAnchorMatch(
+            category = DocumentCategory.IDENTITY,
+            docType = "AadhaarUpdateForm",
+            score = score,
+            requiredTokens = setOf("update"),
+            forbiddenTokens = setOf("insurance", "policy", "boardingpass")
+        )
+    }
+
+    private fun scorePoliceVerification(text: String, header: String): DocumentAnchorMatch {
+        var score = 0
+        score += scorePhrase(text, header, "police verification", 110)
+        score += scorePhrase(text, header, "police clearance", 110)
+        score += scorePhrase(text, header, "character certificate", 95)
+        score += scorePhrase(text, header, "superintendent of police", 75)
+        score += scorePhrase(text, header, "no criminal record", 75)
+        score += scorePhrase(text, header, "police station", 45)
+        score += scorePhrase(text, header, "thana", 40)
+        return DocumentAnchorMatch(
+            category = DocumentCategory.IDENTITY,
+            docType = "PoliceVerification",
+            score = score,
+            requiredTokens = setOf("police"),
+            forbiddenTokens = setOf("aadhar", "aadhaar", "pan", "boardingpass")
+        )
+    }
+
+    private fun scoreUtilityBill(text: String, header: String): DocumentAnchorMatch {
+        var score = 0
+        score += scorePhrase(text, header, "indraprastha gas", 115)
+        score += scorePhrase(text, header, "igl", 85)
+        score += scorePhrase(text, header, "piped natural gas", 80)
+        score += scorePhrase(text, header, "jalkal", 100)
+        score += scorePhrase(text, header, "jal kal", 100)
+        score += scorePhrase(text, header, "electricity bill", 95)
+        score += scorePhrase(text, header, "gas bill", 95)
+        score += scorePhrase(text, header, "water bill", 95)
+        score += scorePhrase(text, header, "bp number", 40)
+        score += scorePhrase(text, header, "ca number", 40)
+        return DocumentAnchorMatch(
+            category = DocumentCategory.BILLING,
+            docType = "UtilityBill",
+            score = score,
+            requiredTokens = setOf("bill"),
+            forbiddenTokens = setOf("aadhar", "aadhaar", "pan", "passport")
+        )
+    }
+
     private fun scoreAadhaar(text: String, header: String): DocumentAnchorMatch {
         var score = 0
         score += scorePhrase(text, header, "unique identification authority of india", 70)
@@ -85,6 +146,19 @@ object DocumentAnchorDetector {
         score += scorePhrase(text, header, "enrolment no", 35)
         score += scorePhrase(text, header, "virtual id", 25)
         if (aadhaarNumberRegex.containsMatchIn(text)) score += 45
+
+        // Penalize when document clearly belongs to another type that merely cites an Aadhaar number
+        val nonAadhaarIndicators = listOf(
+            "birth certificate", "certificate of birth", "registration of births", "जन्म प्रमाण",
+            "indian income tax return", "income tax return", "itr-v", "itr acknowledgement",
+            "traces", "tdscpc", "form 16", "form no. 16", "section 203",
+            "police verification", "police clearance", "character certificate",
+            "indraprastha gas", "piped natural gas", "electricity bill", "gas bill", "water bill",
+            "aadhaar update", "aadhar update", "enrolment/update"
+        )
+        if (nonAadhaarIndicators.any { text.contains(it, ignoreCase = true) }) {
+            score -= 80
+        }
 
         return DocumentAnchorMatch(
             category = DocumentCategory.IDENTITY,
@@ -173,16 +247,28 @@ object DocumentAnchorDetector {
 
     private fun scoreTax(text: String, header: String): DocumentAnchorMatch {
         var score = 0
-        score += scorePhrase(text, header, "form no. 16", 70)
-        score += scorePhrase(text, header, "form 16", 65)
-        score += scorePhrase(text, header, "certificate under section 203", 60)
-        score += scorePhrase(text, header, "indian income tax return", 70)
-        score += scorePhrase(text, header, "assessment year", 35)
+        score += scorePhrase(text, header, "form no. 16", 90)
+        score += scorePhrase(text, header, "form 16", 85)
+        score += scorePhrase(text, header, "certificate under section 203", 75)
+        score += scorePhrase(text, header, "traces", 85)
+        score += scorePhrase(text, header, "tdscpc", 85)
+        score += scorePhrase(text, header, "tds", 45)
+        score += scorePhrase(text, header, "indian income tax return", 95)
+        score += scorePhrase(text, header, "income tax return", 90)
+        score += scorePhrase(text, header, "itr-v", 90)
+        score += scorePhrase(text, header, "itr acknowledgement", 90)
+        score += scorePhrase(text, header, "e-filing", 50)
+        score += scorePhrase(text, header, "assessment year", 40)
+        val docType = when {
+            text.contains("form 16", true) || text.contains("form no. 16", true) -> "Form16"
+            text.contains("traces", true) || text.contains("tdscpc", true) -> "TRACES"
+            else -> "ITR"
+        }
         return DocumentAnchorMatch(
             category = DocumentCategory.FINANCE,
-            docType = if (text.contains("form 16", true) || text.contains("form no. 16", true)) "Form16" else "ITR",
+            docType = docType,
             score = score,
-            requiredTokens = setOf("form16", "itr", "tax"),
+            requiredTokens = setOf("form16", "itr", "traces", "tax"),
             forbiddenTokens = setOf("aadhar", "aadhaar", "insurance", "medical", "prescription")
         )
     }

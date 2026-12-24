@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -280,6 +281,11 @@ fun DocuVaultApp(
     val toastMsg by viewModel.toastMessage.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(initialTab) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedFileType by remember { mutableStateOf(DocumentFileTypeFilter.ALL) }
+    var selectedCategory by remember { mutableStateOf<DocumentCategory?>(null) }
+    var selectedSortOption by remember { mutableStateOf(DocumentSortOption.RELEVANCE) }
+    var previewState by remember { mutableStateOf<Pair<List<DocumentEntity>, Int>?>(null) }
     var promptedOnce by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showResetWarningDialog by remember { mutableStateOf(false) }
@@ -441,13 +447,85 @@ fun DocuVaultApp(
                 PermissionRequiredBanner(onGrantClick = requestPermissions)
             }
 
+            if (selectedTab == 0 || selectedTab == 3) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = {
+                        Text("Search processed, pending & picker...", fontSize = 12.sp)
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search",
+                            tint = DocuVaultColors.Primary
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    imageVector = Icons.Default.Clear,
+                                    contentDescription = "Clear search",
+                                    tint = DocuVaultColors.TextMuted
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(DocumentFileTypeFilter.entries) { tabFilter ->
+                        val active = selectedFileType == tabFilter
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) DocuVaultColors.Primary else DocuVaultColors.Surface1)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (active) DocuVaultColors.Primary else DocuVaultColors.Border,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { selectedFileType = tabFilter }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = tabFilter.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) Color(0xFF030712) else Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
             Box(modifier = Modifier.weight(1f)) {
                 when (selectedTab) {
                     0 -> OrganizedTab(
                         uiState = uiState,
                         crawledFilesCount = crawledFilesCount,
                         hasPermission = hasStoragePermission,
+                        searchQuery = searchQuery,
+                        selectedFileType = selectedFileType,
+                        selectedCategory = selectedCategory,
+                        selectedSortOption = selectedSortOption,
+                        onCategoryChange = { selectedCategory = it },
+                        onSortChange = { selectedSortOption = it },
+                        onClearFilters = {
+                            searchQuery = ""
+                            selectedFileType = DocumentFileTypeFilter.ALL
+                            selectedCategory = null
+                            selectedSortOption = DocumentSortOption.RELEVANCE
+                        },
                         onOpenFile = onOpenDocument,
+                        onPreviewDocuments = { list, index -> previewState = list to index },
                         onUndo = { viewModel.undoRename(it) },
                         onChooseProcessing = { viewModel.requestProcessingChoice() }
                     )
@@ -464,6 +542,11 @@ fun DocuVaultApp(
                         documents = docs,
                         selectedIds = selectedPickerIds,
                         isPickerMode = isPickerMode,
+                        searchQuery = searchQuery,
+                        selectedFileType = selectedFileType,
+                        selectedCategory = selectedCategory,
+                        selectedSortOption = selectedSortOption,
+                        onPreviewDocuments = { list, index -> previewState = list to index },
                         onToggleSelect = { viewModel.togglePickerSelection(it) },
                         onConfirmSelection = {
                             val chosen = docs.filter { it.id in selectedPickerIds }
@@ -473,6 +556,18 @@ fun DocuVaultApp(
                 }
             }
         }
+    }
+
+    val activePreview = previewState
+    if (activePreview != null && activePreview.second in activePreview.first.indices) {
+        DocumentReviewDialog(
+            documents = activePreview.first,
+            currentIndex = activePreview.second,
+            activeFileTypeFilter = selectedFileType,
+            onIndexChange = { newIndex -> previewState = activePreview.first to newIndex },
+            onOpenFile = onOpenDocument,
+            onDismiss = { previewState = null }
+        )
     }
 
     if (showSettingsDialog) {
@@ -668,7 +763,15 @@ private fun OrganizedTab(
     uiState: DashboardUiState,
     crawledFilesCount: Int,
     hasPermission: Boolean,
+    searchQuery: String,
+    selectedFileType: DocumentFileTypeFilter,
+    selectedCategory: DocumentCategory?,
+    selectedSortOption: DocumentSortOption,
+    onCategoryChange: (DocumentCategory?) -> Unit,
+    onSortChange: (DocumentSortOption) -> Unit,
+    onClearFilters: () -> Unit,
     onOpenFile: (DocumentEntity, String?) -> Unit,
+    onPreviewDocuments: (List<DocumentEntity>, Int) -> Unit,
     onUndo: (String) -> Unit,
     onChooseProcessing: () -> Unit
 ) {
@@ -682,12 +785,6 @@ private fun OrganizedTab(
         is DashboardUiState.ProcessingBatch -> uiState.pendingDocuments
         is DashboardUiState.Error -> emptyList()
     }
-
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf<DocumentCategory?>(null) }
-    var selectedFileType by remember { mutableStateOf(DocumentFileTypeFilter.ALL) }
-    var selectedSortOption by remember { mutableStateOf(DocumentSortOption.RELEVANCE) }
-    var reviewIndex by remember { mutableStateOf<Int?>(null) }
 
     val filteredDocs = remember(docs, searchQuery, selectedCategory, selectedFileType, selectedSortOption) {
         DocumentSearchEngine.filterAndSearch(
@@ -736,36 +833,6 @@ private fun OrganizedTab(
 
         if (uiState is DashboardUiState.Idle && (docs.isNotEmpty() || pendingDocs.isNotEmpty())) {
             item {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = {
-                        Text("Search any terms in filename or summary...", fontSize = 12.sp)
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = "Search",
-                            tint = DocuVaultColors.Primary
-                        )
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(
-                                    imageVector = Icons.Default.Clear,
-                                    contentDescription = "Clear search",
-                                    tint = DocuVaultColors.TextMuted
-                                )
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            item {
-                var typeExpanded by remember { mutableStateOf(false) }
                 var categoryExpanded by remember { mutableStateOf(false) }
                 var sortExpanded by remember { mutableStateOf(false) }
 
@@ -773,47 +840,6 @@ private fun OrganizedTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        OutlinedButton(
-                            onClick = { typeExpanded = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (selectedFileType != DocumentFileTypeFilter.ALL) DocuVaultColors.Primary else DocuVaultColors.Border
-                            )
-                        ) {
-                            Text(
-                                text = selectedFileType.label,
-                                fontSize = 11.sp,
-                                color = if (selectedFileType != DocumentFileTypeFilter.ALL) DocuVaultColors.Primary else Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                imageVector = Icons.Default.ArrowDropDown,
-                                contentDescription = "Filter by file type",
-                                tint = DocuVaultColors.TextMuted
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = typeExpanded,
-                            onDismissRequest = { typeExpanded = false }
-                        ) {
-                            DocumentFileTypeFilter.entries.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(option.label, fontSize = 12.sp) },
-                                    onClick = {
-                                        selectedFileType = option
-                                        typeExpanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
                     Box(modifier = Modifier.weight(1f)) {
                         OutlinedButton(
                             onClick = { categoryExpanded = true },
@@ -846,7 +872,7 @@ private fun OrganizedTab(
                             DropdownMenuItem(
                                 text = { Text("All Categories", fontSize = 12.sp) },
                                 onClick = {
-                                    selectedCategory = null
+                                    onCategoryChange(null)
                                     categoryExpanded = false
                                 }
                             )
@@ -854,7 +880,7 @@ private fun OrganizedTab(
                                 DropdownMenuItem(
                                     text = { Text(category.displayName, fontSize = 12.sp) },
                                     onClick = {
-                                        selectedCategory = category
+                                        onCategoryChange(category)
                                         categoryExpanded = false
                                     }
                                 )
@@ -895,7 +921,7 @@ private fun OrganizedTab(
                                 DropdownMenuItem(
                                     text = { Text(sortOpt.label, fontSize = 12.sp) },
                                     onClick = {
-                                        selectedSortOption = sortOpt
+                                        onSortChange(sortOpt)
                                         sortExpanded = false
                                     }
                                 )
@@ -923,14 +949,7 @@ private fun OrganizedTab(
                         color = DocuVaultColors.TextMuted,
                         fontSize = 12.sp
                     )
-                    TextButton(
-                        onClick = {
-                            searchQuery = ""
-                            selectedCategory = null
-                            selectedFileType = DocumentFileTypeFilter.ALL
-                            selectedSortOption = DocumentSortOption.RELEVANCE
-                        }
-                    ) {
+                    TextButton(onClick = onClearFilters) {
                         Text("Clear", color = DocuVaultColors.Primary, fontSize = 12.sp)
                     }
                 }
@@ -974,7 +993,8 @@ private fun OrganizedTab(
                     doc = doc,
                     onOpenFile = onOpenFile,
                     onUndo = onUndo,
-                    onReview = { reviewIndex = idx }
+                    activeFileTypeFilter = selectedFileType,
+                    onReview = { onPreviewDocuments(filteredDocs, idx) }
                 )
             }
         }
@@ -997,21 +1017,16 @@ private fun OrganizedTab(
                     Text("Process Offline", color = DocuVaultColors.Primary)
                 }
             }
-            items(filteredPending, key = { "pending_${it.id}" }) { doc ->
-                DocumentCard(doc = doc, onOpenFile = onOpenFile, onUndo = onUndo)
+            itemsIndexed(filteredPending, key = { _, doc -> "pending_${doc.id}" }) { idx, doc ->
+                DocumentCard(
+                    doc = doc,
+                    onOpenFile = onOpenFile,
+                    onUndo = onUndo,
+                    activeFileTypeFilter = selectedFileType,
+                    onReview = { onPreviewDocuments(filteredPending, idx) }
+                )
             }
         }
-    }
-
-    val activeReviewIdx = reviewIndex
-    if (activeReviewIdx != null && activeReviewIdx in filteredDocs.indices) {
-        DocumentReviewDialog(
-            documents = filteredDocs,
-            currentIndex = activeReviewIdx,
-            onIndexChange = { reviewIndex = it },
-            onOpenFile = onOpenFile,
-            onDismiss = { reviewIndex = null }
-        )
     }
 
 }
@@ -1118,16 +1133,22 @@ private fun PickerTab(
     documents: List<DocumentEntity>,
     selectedIds: Set<String>,
     isPickerMode: Boolean,
+    searchQuery: String,
+    selectedFileType: DocumentFileTypeFilter,
+    selectedCategory: DocumentCategory?,
+    selectedSortOption: DocumentSortOption,
+    onPreviewDocuments: (List<DocumentEntity>, Int) -> Unit,
     onToggleSelect: (String) -> Unit,
     onConfirmSelection: () -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(documents, query) {
-        if (query.isBlank()) documents
-        else documents.filter {
-            it.currentName.contains(query, ignoreCase = true) ||
-                it.subType.contains(query, ignoreCase = true)
-        }
+    val filtered = remember(documents, searchQuery, selectedCategory, selectedFileType, selectedSortOption) {
+        DocumentSearchEngine.filterAndSearch(
+            documents = documents,
+            query = searchQuery,
+            categoryFilter = selectedCategory,
+            fileTypeFilter = selectedFileType,
+            sortOption = selectedSortOption
+        )
     }
 
     Column(
@@ -1146,9 +1167,9 @@ private fun PickerTab(
         ) {
             Text(
                 text = if (isPickerMode) {
-                    "ACTION_GET_CONTENT · Tap documents to select (${selectedIds.size} selected)"
+                    "ACTION_GET_CONTENT · Tap card to preview, check to select (${selectedIds.size} selected)"
                 } else {
-                    "Document Picker · Tap documents to select (${selectedIds.size} selected)"
+                    "Document Picker · Tap card to preview, check to select (${selectedIds.size} selected)"
                 },
                 color = DocuVaultColors.Primary,
                 fontSize = 12.sp,
@@ -1156,20 +1177,14 @@ private fun PickerTab(
             )
         }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Search doctor, clinic, ID, category...", fontSize = 12.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(filtered, key = { it.id }) { doc ->
+            itemsIndexed(filtered, key = { _, doc -> doc.id }) { idx, doc ->
                 val isSelected = doc.id in selectedIds
+                val displayPath = DocumentSearchEngine.resolveDisplayPathForFilter(doc, selectedFileType)
+                val displayName = File(displayPath).name
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1183,30 +1198,30 @@ private fun PickerTab(
                             color = if (isSelected) DocuVaultColors.Primary else DocuVaultColors.Border,
                             shape = RoundedCornerShape(14.dp)
                         )
-                        .clickable { onToggleSelect(doc.id) }
+                        .clickable { onPreviewDocuments(filtered, idx) }
                         .padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = doc.currentName,
+                            text = displayName,
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "${doc.subType} · ${if (isSelected) "Selected" else "Tap to select"}",
+                            text = "${doc.subType} · Tap to preview",
                             color = if (isSelected) DocuVaultColors.AccentGreen else DocuVaultColors.Primary,
                             fontSize = 11.sp
                         )
                     }
-                    if (isSelected) {
+                    IconButton(onClick = { onToggleSelect(doc.id) }) {
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "Selected",
-                            tint = DocuVaultColors.AccentGreen
+                            contentDescription = if (isSelected) "Selected" else "Select",
+                            tint = if (isSelected) DocuVaultColors.AccentGreen else DocuVaultColors.TextDim
                         )
                     }
                 }

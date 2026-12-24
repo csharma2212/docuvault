@@ -716,4 +716,97 @@ class DocuVaultUnitTest {
         assertTrue(result.proposedNameWithoutExt.contains("Birth_Certificate"))
         assertFalse(result.proposedNameWithoutExt.contains("Aadhar", ignoreCase = true))
     }
+
+    @Test
+    fun documentsWithAadhaarNumber_areNotMisclassifiedAsAadhaarCard() {
+        val itrWithAadhaar = """
+            INDIAN INCOME TAX RETURN ACKNOWLEDGEMENT
+            Assessment Year 2025-26
+            Name: CHANDAN SHARMA  Aadhaar No: 1234 5678 9012
+            E-Filing Acknowledgement Number 9988776655
+        """.trimIndent()
+        val itrResult = DocumentTaxonomyEngine.classify(itrWithAadhaar, "doc.pdf", "pdf", 0L)
+        assertEquals(DocumentCategory.FINANCE, itrResult.category)
+        assertTrue(itrResult.proposedNameWithoutExt.startsWith("ITR_"))
+
+        val tracesWithAadhaar = """
+            TRACES TDSCPC Certificate
+            Assessment Year 2026-27
+            Employee Aadhaar: 1234 5678 9012
+        """.trimIndent()
+        val tracesResult = DocumentTaxonomyEngine.classify(tracesWithAadhaar, "doc.pdf", "pdf", 0L)
+        assertEquals(DocumentCategory.FINANCE, tracesResult.category)
+        assertTrue(tracesResult.proposedNameWithoutExt.contains("TRACES"))
+
+        val updateForm = """
+            AADHAAR ENROLMENT/UPDATE FORM
+            Demographic Update Request
+            Name: Chandan Sharma  Aadhaar No: 1234 5678 9012  Date: 15-08-2026
+        """.trimIndent()
+        val updateResult = DocumentTaxonomyEngine.classify(updateForm, "doc.jpg", "jpg", 0L)
+        assertEquals(DocumentCategory.IDENTITY, updateResult.category)
+        assertTrue(updateResult.proposedNameWithoutExt.contains("Aadhar_Update_Form"))
+
+        val policeVerif = """
+            POLICE VERIFICATION CERTIFICATE
+            Superintendent of Police Noida
+            Name: Chandan Sharma  Aadhaar Number: 1234 5678 9012
+            No criminal record found. Date: 10/11/2026
+        """.trimIndent()
+        val policeResult = DocumentTaxonomyEngine.classify(policeVerif, "doc.pdf", "pdf", 0L)
+        assertTrue(policeResult.proposedNameWithoutExt.contains("Police_Verification"))
+        assertFalse(policeResult.proposedNameWithoutExt.contains("Aadhar", ignoreCase = true))
+
+        val iglBill = """
+            INDRAPRASTHA GAS LIMITED (IGL)
+            Piped Natural Gas Bill  BP Number 400123456
+            Customer Aadhaar: 1234 5678 9012  Bill Date: 12-12-2026
+        """.trimIndent()
+        val iglResult = DocumentTaxonomyEngine.classify(iglBill, "doc.pdf", "pdf", 0L)
+        assertEquals(DocumentCategory.BILLING, iglResult.category)
+        assertTrue(iglResult.proposedNameWithoutExt.startsWith("IGL_Bill_"))
+    }
+
+    @Test
+    fun dataTypeTabs_filterAndResolvePreferredPath() {
+        val pairedDoc = DocumentEntity(
+            id = "1",
+            originalPath = "/scans/img.jpg",
+            originalName = "img.jpg",
+            currentPath = "/scans/Aadhaar.png",
+            currentName = "Aadhaar.png",
+            category = DocumentCategory.IDENTITY,
+            subType = "Aadhaar",
+            aiReason = "",
+            sizeBytes = 100,
+            lastModifiedMs = 100,
+            pdfPath = "/scans/Aadhaar.pdf"
+        )
+        val xlsxDoc = DocumentEntity(
+            id = "2",
+            originalPath = "/docs/gain.xlsx",
+            originalName = "gain.xlsx",
+            currentPath = "/docs/Equities_CapitalGain.xlsx",
+            currentName = "Equities_CapitalGain.xlsx",
+            category = DocumentCategory.FINANCE,
+            subType = "Excel",
+            aiReason = "",
+            sizeBytes = 100,
+            lastModifiedMs = 100
+        )
+
+        assertTrue(DocumentSearchEngine.matchesFileType(pairedDoc, DocumentFileTypeFilter.IMAGE))
+        assertTrue(DocumentSearchEngine.matchesFileType(pairedDoc, DocumentFileTypeFilter.PDF))
+        assertFalse(DocumentSearchEngine.matchesFileType(pairedDoc, DocumentFileTypeFilter.XLSX))
+        assertTrue(DocumentSearchEngine.matchesFileType(xlsxDoc, DocumentFileTypeFilter.XLSX))
+
+        assertEquals(
+            "/scans/Aadhaar.pdf",
+            DocumentSearchEngine.resolveDisplayPathForFilter(pairedDoc, DocumentFileTypeFilter.PDF)
+        )
+        assertEquals(
+            "/scans/Aadhaar.png",
+            DocumentSearchEngine.resolveDisplayPathForFilter(pairedDoc, DocumentFileTypeFilter.IMAGE)
+        )
+    }
 }

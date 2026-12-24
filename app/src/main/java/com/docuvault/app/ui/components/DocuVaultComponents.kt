@@ -1,6 +1,11 @@
 package com.docuvault.app.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,16 +46,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.docuvault.app.data.storage.ImageDocumentOptimizer
 import com.docuvault.app.domain.model.DocumentCategory
 import com.docuvault.app.domain.model.DocumentEntity
 import com.docuvault.app.domain.model.DuplicateEntry
 import com.docuvault.app.domain.model.ProcessingProgress
+import com.docuvault.app.domain.search.DocumentFileTypeFilter
+import com.docuvault.app.domain.search.DocumentSearchEngine
 import com.docuvault.app.ui.theme.DocuVaultColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun MetricRow(
@@ -162,6 +176,7 @@ fun DocumentCard(
     onOpenFile: (DocumentEntity, String?) -> Unit,
     onUndo: (String) -> Unit,
     modifier: Modifier = Modifier,
+    activeFileTypeFilter: DocumentFileTypeFilter = DocumentFileTypeFilter.ALL,
     onReview: (() -> Unit)? = null
 ) {
     val tagColor = when (doc.category) {
@@ -284,8 +299,10 @@ fun DocumentCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            val preferredPath = DocumentSearchEngine.resolveDisplayPathForFilter(doc, activeFileTypeFilter)
+            val preferredName = File(preferredPath).name
             Text(
-                text = doc.currentName,
+                text = preferredName,
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
@@ -652,11 +669,23 @@ fun DuplicateCard(
 fun DocumentReviewDialog(
     documents: List<DocumentEntity>,
     currentIndex: Int,
+    activeFileTypeFilter: DocumentFileTypeFilter = DocumentFileTypeFilter.ALL,
     onIndexChange: (Int) -> Unit,
     onOpenFile: (DocumentEntity, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val doc = documents.getOrNull(currentIndex) ?: return
+    val preferredPath = remember(doc, activeFileTypeFilter) {
+        DocumentSearchEngine.resolveDisplayPathForFilter(doc, activeFileTypeFilter)
+    }
+    var previewBitmap by remember(preferredPath) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(preferredPath) {
+        previewBitmap = withContext(Dispatchers.IO) {
+            loadDocumentPreviewBitmap(File(preferredPath))
+        }
+    }
+
     val fileVersions = remember(doc.currentPath, doc.backPath, doc.pdfPath) {
         buildList {
             val primaryExt = doc.currentName.substringAfterLast('.', "").uppercase()
@@ -667,7 +696,7 @@ fun DocumentReviewDialog(
                 add(Triple("Back ($backExt)", doc.backName ?: "Back Side", doc.backPath))
             }
             if (!doc.pdfPath.isNullOrBlank()) {
-                val compFile = java.io.File(doc.pdfPath)
+                val compFile = File(doc.pdfPath)
                 val compExt = compFile.extension.uppercase().ifBlank { "PDF" }
                 add(Triple(compExt, compFile.name, doc.pdfPath))
             }
@@ -684,7 +713,7 @@ fun DocumentReviewDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Review (${currentIndex + 1} of ${documents.size})",
+                    text = "Preview (${currentIndex + 1} of ${documents.size})",
                     color = Color.White,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -701,16 +730,30 @@ fun DocumentReviewDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 400.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val preferredFile = File(preferredPath)
+                val sizeKb = (preferredFile.length() / 1024L).coerceAtLeast(1L)
                 Text(
-                    text = doc.currentName,
+                    text = "${preferredFile.name} (${sizeKb} KB)",
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
+                previewBitmap?.let { bmp ->
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Preview of ${preferredFile.name}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White)
+                    )
+                }
                 Text(
                     text = doc.aiReason,
                     color = Color(0xFFCBD5E1),
@@ -761,7 +804,7 @@ fun DocumentReviewDialog(
                     enabled = currentIndex > 0,
                     shape = RoundedCornerShape(8.dp)
                 ) {
-                    Text("◀ Previous", fontSize = 11.sp)
+                    Text("◀", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 TextButton(onClick = onDismiss) {
                     Text("Close", color = DocuVaultColors.TextMuted, fontSize = 11.sp)
@@ -775,9 +818,35 @@ fun DocumentReviewDialog(
                         contentColor = Color(0xFF030712)
                     )
                 ) {
-                    Text("Next ▶", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("▶", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
     )
+}
+
+private fun loadDocumentPreviewBitmap(file: File): Bitmap? {
+    if (!file.exists() || !file.isFile) return null
+    val ext = file.extension.lowercase()
+    if (ext in setOf("jpg", "jpeg", "png")) {
+        return ImageDocumentOptimizer.decodeUprightBitmap(file, maxDim = 1200)
+    }
+    if (ext == "pdf") {
+        return runCatching {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    if (renderer.pageCount <= 0) return null
+                    renderer.openPage(0).use { page ->
+                        val width = (page.width * 2).coerceIn(400, 1200)
+                        val height = (page.height * 2).coerceIn(400, 1600)
+                        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        Canvas(bmp).drawColor(android.graphics.Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+    return null
 }

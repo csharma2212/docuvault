@@ -13,11 +13,11 @@ import java.io.File
 object AppStorageMigration {
 
     private const val MIGRATION_PREFS = "docuvault_migration_prefs"
-    private const val KEY_CLEANED_V4 = "cleaned_for_version_4"
+    private const val KEY_CLEANED_V6 = "cleaned_for_version_6"
 
     fun runOneTimeCleanupIfNeeded(context: Context): Boolean {
         val prefs = context.getSharedPreferences(MIGRATION_PREFS, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_CLEANED_V4, false)) {
+        if (prefs.getBoolean(KEY_CLEANED_V6, false)) {
             return false
         }
 
@@ -58,7 +58,7 @@ object AppStorageMigration {
             }
         }
 
-        prefs.edit().putBoolean(KEY_CLEANED_V4, true).commit()
+        prefs.edit().putBoolean(KEY_CLEANED_V6, true).commit()
         return true
     }
 

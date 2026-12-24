@@ -72,8 +72,10 @@ object DocumentTaxonomyEngine {
         val strongAnchor = DocumentAnchorDetector.detectStrongAnchor(sourceText)
         if (strongAnchor != null && strongAnchor.category == DocumentCategory.IDENTITY) {
             val docTypeToken = when (strongAnchor.docType) {
-                "Aadhaar" -> if (hasWord(sourceText, "update", "enrolment", "enrollment")) "Aadhar_Update_Form" else "Aadhar_Card"
+                "Aadhaar" -> if (hasWord(sourceText, "update", "enrolment", "enrollment", "correction")) "Aadhar_Update_Form" else "Aadhar_Card"
+                "AadhaarUpdateForm" -> "Aadhar_Update_Form"
                 "BirthCertificate" -> "Birth_Certificate"
+                "PoliceVerification" -> "Police_Verification"
                 "PAN" -> "PAN_Card"
                 "Passport" -> "Passport"
                 "DrivingLicense" -> "Driving_License"
@@ -154,13 +156,24 @@ object DocumentTaxonomyEngine {
                 reason = "Form 16 Rule: $name"
             )
         }
-        if (hasWord(sourceText, "indian income tax return acknowledgement", "income tax return acknowledgement")) {
-            val ay = assessmentYearRegex.find(sourceText)?.groupValues?.get(1)?.replace(Regex("\\s+"), "") ?: "2025-26"
+        if (hasWord(sourceText, "indian income tax return", "income tax return", "itr-v", "itr acknowledgement", "e-filing")) {
+            val ay = assessmentYearRegex.find(sourceText)?.groupValues?.get(1)?.replace(Regex("\\s+"), "")
+            val name = if (ay != null) "ITR_AY$ay" else "ITR_$dateToken"
             return ClassificationResult(
                 category = DocumentCategory.FINANCE,
                 subType = "ITR",
-                proposedNameWithoutExt = "ITR_AY$ay",
-                reason = "ITR Rule: ITR_AY$ay"
+                proposedNameWithoutExt = name,
+                reason = "ITR Rule: $name"
+            )
+        }
+        if (hasWord(sourceText, "traces", "tdscpc")) {
+            val ay = assessmentYearRegex.find(sourceText)?.groupValues?.get(1)?.replace(Regex("\\s+"), "")
+            val name = if (ay != null) "TRACES_TDS_AY_$ay" else "TRACES_TDS_$dateToken"
+            return ClassificationResult(
+                category = DocumentCategory.FINANCE,
+                subType = "TRACES",
+                proposedNameWithoutExt = name,
+                reason = "TRACES Rule: $name"
             )
         }
 
@@ -285,13 +298,32 @@ object DocumentTaxonomyEngine {
         }
 
         // 9. Identity & Civil Certificates (Aadhaar Update Form, Birth Cert, Driving License, Marriage Cert)
-        if (hasWord(sourceText, "aadhaar update form")) {
-            val person = firstName ?: "Charuvi"
+        if (hasWord(sourceText, "aadhaar update", "aadhar update", "enrolment/update", "enrollment/update")) {
+            val tokens = buildList {
+                if (firstName != null) add(firstName)
+                add("Aadhar_Update_Form")
+                add(dateToken)
+            }
+            val proposed = deduplicateJoin(tokens)
             return ClassificationResult(
                 category = DocumentCategory.IDENTITY,
                 subType = "Aadhaar Update Form",
-                proposedNameWithoutExt = "${person}_Aadhar_Update_Form_$dateToken",
-                reason = "Identity Rule: ${person}_Aadhar_Update_Form_$dateToken"
+                proposedNameWithoutExt = proposed,
+                reason = "Identity Rule: $proposed"
+            )
+        }
+        if (hasWord(sourceText, "police verification", "police clearance", "character certificate")) {
+            val tokens = buildList {
+                if (firstName != null) add(firstName)
+                add("Police_Verification")
+                add(dateToken)
+            }
+            val proposed = deduplicateJoin(tokens)
+            return ClassificationResult(
+                category = DocumentCategory.IDENTITY,
+                subType = "Police Verification",
+                proposedNameWithoutExt = proposed,
+                reason = "Police Verification Rule: $proposed"
             )
         }
         if (hasWord(sourceText, "birth certificate", "certificate of birth", "registration of births", "जन्म प्रमाण")) {
