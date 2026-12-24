@@ -123,10 +123,19 @@ object ProcessingStateStore {
         apiPrompt: String? = null,
         apiResponse: String? = null,
         categoryName: String? = null,
-        contentHash: String? = null
+        contentHash: String? = null,
+        backFile: File? = null,
+        backOriginalName: String? = null,
+        oldBackPath: String? = null
     ) {
         if (!oldPath.isNullOrBlank() && oldPath != finalFile.absolutePath) {
             snapshot.fileSummariesMap.remove(oldPath)
+        }
+        if (!oldBackPath.isNullOrBlank()) {
+            snapshot.fileSummariesMap.remove(oldBackPath)
+        }
+        if (backFile != null) {
+            snapshot.fileSummariesMap.remove(backFile.absolutePath)
         }
         val entry = JSONObject().apply {
             put("originalName", originalName)
@@ -137,6 +146,11 @@ object ProcessingStateStore {
             if (!contentHash.isNullOrBlank()) put("contentHash", contentHash)
             if (!apiPrompt.isNullOrBlank()) put("apiPrompt", apiPrompt)
             if (!apiResponse.isNullOrBlank()) put("apiResponse", apiResponse)
+            if (backFile != null) {
+                put("backPath", backFile.absolutePath)
+                put("backRenamedName", backFile.name)
+                if (!backOriginalName.isNullOrBlank()) put("backOriginalName", backOriginalName)
+            }
         }
         snapshot.fileSummariesMap[finalFile.absolutePath] = entry
     }

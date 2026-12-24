@@ -28,6 +28,8 @@ import com.docuvault.app.domain.model.DuplicateEntry
 import com.docuvault.app.domain.model.ProcessingProgress
 import com.docuvault.app.domain.taxonomy.DocumentAnchorDetector
 import com.docuvault.app.domain.taxonomy.DocumentContentValidator
+import com.docuvault.app.domain.taxonomy.DocumentSidePair
+import com.docuvault.app.domain.taxonomy.DocumentSidePairer
 import com.docuvault.app.domain.taxonomy.DocumentTaxonomyEngine
 import com.docuvault.app.domain.taxonomy.NamingConsistencyGuard
 import com.docuvault.app.domain.taxonomy.NamingQualityComparator
@@ -115,10 +117,27 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         } ?: com.docuvault.app.domain.model.DocumentCategory.OTHER
     }
 
+    private fun buildPersistedBackMap(): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        fileSummariesMap.forEach { (path, json) ->
+            val bp = json.optString("backPath", "")
+            if (bp.isNotBlank() && File(path).exists() && File(bp).exists()) {
+                map[path] = bp
+            }
+        }
+        return map
+    }
+
     private fun restorePersistedDocuments() {
+        val pairedBackPaths = fileSummariesMap.values
+            .mapNotNull { it.optString("backPath", "").takeIf { p -> p.isNotBlank() } }
+            .toSet()
         val restored = fileSummariesMap.entries.mapNotNull { (path, json) ->
+            if (path in pairedBackPaths) return@mapNotNull null
             val f = File(path)
             if (!f.exists()) return@mapNotNull null
+            val backPathRaw = json.optString("backPath", "").takeIf { it.isNotBlank() }
+            val backFile = backPathRaw?.let { File(it) }?.takeIf { it.exists() }
             val source = json.optString("source", "Local").ifBlank { "Local" }
             DocumentEntity(
                 id = path.hashCode().toString(),
@@ -130,12 +149,16 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 subType = source,
                 aiReason = "Organized ($source)",
                 contentSummary = json.optString("summary", ""),
-                sizeBytes = f.length(),
+                sizeBytes = f.length() + (backFile?.length() ?: 0L),
                 lastModifiedMs = f.lastModified(),
                 isRenamed = true,
                 processingSource = source,
                 apiPrompt = json.optString("apiPrompt", "").takeIf { it.isNotBlank() },
-                apiResponse = json.optString("apiResponse", "").takeIf { it.isNotBlank() }
+                apiResponse = json.optString("apiResponse", "").takeIf { it.isNotBlank() },
+                backPath = backFile?.absolutePath,
+                backName = backFile?.name,
+                originalBackPath = backFile?.absolutePath,
+                originalBackName = json.optString("backOriginalName", "").takeIf { it.isNotBlank() }
             )
         }
         if (restored.isNotEmpty()) {
@@ -200,10 +223,19 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         apiPrompt: String? = null,
         apiResponse: String? = null,
         oldPath: String? = null,
-        categoryName: String? = null
+        categoryName: String? = null,
+        backFile: File? = null,
+        backOriginalName: String? = null,
+        oldBackPath: String? = null
     ) {
         if (!oldPath.isNullOrBlank() && oldPath != finalFile.absolutePath) {
             fileSummariesMap.remove(oldPath)
+        }
+        if (!oldBackPath.isNullOrBlank()) {
+            fileSummariesMap.remove(oldBackPath)
+        }
+        if (backFile != null) {
+            fileSummariesMap.remove(backFile.absolutePath)
         }
         val entry = JSONObject().apply {
             put("originalName", originalName)
@@ -214,8 +246,48 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             Sha256Deduplicator.contentFingerprint(extractedText)?.let { put("contentHash", it) }
             if (!apiPrompt.isNullOrBlank()) put("apiPrompt", apiPrompt)
             if (!apiResponse.isNullOrBlank()) put("apiResponse", apiResponse)
+            if (backFile != null) {
+                put("backPath", backFile.absolutePath)
+                put("backRenamedName", backFile.name)
+                if (!backOriginalName.isNullOrBlank()) put("backOriginalName", backOriginalName)
+            }
         }
         fileSummariesMap[finalFile.absolutePath] = entry
+    }
+
+    private suspend fun renameUnitFiles(
+        ctx: Context,
+        frontFile: File,
+        backFile: File?,
+        baseNameWithoutExt: String
+    ): Triple<File, File?, Boolean> = withContext(Dispatchers.IO) {
+        if (backFile == null) {
+            val renamedFront = PhysicalRenamer.renameFilePhysically(ctx, frontFile, baseNameWithoutExt)
+            Triple(renamedFront ?: frontFile, null, renamedFront != null)
+        } else {
+            val renamedFront = PhysicalRenamer.renameFilePhysically(ctx, frontFile, "${baseNameWithoutExt}_Front")
+            val renamedBack = PhysicalRenamer.renameFilePhysically(ctx, backFile, "${baseNameWithoutExt}_Back")
+            Triple(renamedFront ?: frontFile, renamedBack ?: backFile, renamedFront != null || renamedBack != null)
+        }
+    }
+
+    private fun markUnitProcessed(
+        oldFrontKey: String,
+        finalFront: File,
+        oldBackKey: String?,
+        finalBack: File?,
+        state: String
+    ) {
+        if (oldFrontKey != fileStorageKey(finalFront)) {
+            processedStatusMap.remove(oldFrontKey)
+        }
+        processedStatusMap[fileStorageKey(finalFront)] = state
+        if (finalBack != null) {
+            if (!oldBackKey.isNullOrBlank() && oldBackKey != fileStorageKey(finalBack)) {
+                processedStatusMap.remove(oldBackKey)
+            }
+            processedStatusMap[fileStorageKey(finalBack)] = state
+        }
     }
 
     fun refreshPermissions(context: Context = getApplication()) {
@@ -385,11 +457,29 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         val duplicatePaths = binaryDuplicatePaths + contentDuplicatePaths
+        val nonDuplicateFiles = discoveredFiles.filter { it.absolutePath !in duplicatePaths }
+        val persistedBackMap = buildPersistedBackMap()
+        val pairedUnits = DocumentSidePairer.pairFiles(
+            files = nonDuplicateFiles,
+            persistedBackByPrimary = persistedBackMap
+        ) { file ->
+            extractedTextCache[fileStorageKey(file)]
+                ?: fileSummariesMap[file.absolutePath]?.optString("summary")?.takeIf { it.isNotBlank() }
+        }
+        val pairedBackPaths = pairedUnits.mapNotNull { it.backFile?.absolutePath }.toSet()
+        _crawledFilesCount.value = pairedUnits.size
+
+        // Remove any previously separate back-side cards now paired under a primary card
+        currentDocs.removeAll { it.currentPath in pairedBackPaths }
+        pendingDocs.removeAll { it.currentPath in pairedBackPaths }
+
         // Ensure all already-processed files (LOCAL or API) remain visible in Renamed Files
-        discoveredFiles.filter {
-            val state = processedStatusMap[fileStorageKey(it)]
+        pairedUnits.filter { unit ->
+            val state = processedStatusMap[fileStorageKey(unit.primaryFile)]
             state == ProcessingStateStore.STATE_LOCAL || state == ProcessingStateStore.STATE_API
-        }.forEach { file ->
+        }.forEach { unit ->
+            val file = unit.primaryFile
+            val backFile = unit.backFile
             if (currentDocs.none { it.currentPath == file.absolutePath }) {
                 val json = fileSummariesMap[file.absolutePath]
                 val state = processedStatusMap[fileStorageKey(file)]
@@ -408,18 +498,24 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         subType = source,
                         aiReason = "Organized ($source)",
                         contentSummary = json?.optString("summary", "") ?: "",
-                        sizeBytes = file.length(),
+                        sizeBytes = file.length() + (backFile?.length() ?: 0L),
                         lastModifiedMs = file.lastModified(),
                         isRenamed = true,
                         processingSource = source,
                         apiPrompt = apiPrompt,
-                        apiResponse = apiResponse
+                        apiResponse = apiResponse,
+                        backPath = backFile?.absolutePath,
+                        backName = backFile?.name,
+                        originalBackPath = backFile?.absolutePath,
+                        originalBackName = json?.optString("backOriginalName", backFile?.name ?: "")?.takeIf { it.isNotBlank() }
                     )
                 )
             }
         }
 
-        val pendingFiles = discoveredFiles.filter { file ->
+        val pendingUnits = pairedUnits.filter { unit ->
+            val file = unit.primaryFile
+            val backFile = unit.backFile
             val state = processedStatusMap[fileStorageKey(file)]
             val needsProcessing = if (useApiProcessing == true) {
                 state != ProcessingStateStore.STATE_API
@@ -429,12 +525,12 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             needsProcessing &&
                 file.absolutePath !in revertedPaths &&
                 file.absolutePath !in invalidPaths &&
-                file.absolutePath !in duplicatePaths
+                (backFile == null || (backFile.absolutePath !in revertedPaths && backFile.absolutePath !in invalidPaths))
         }
 
-        if (pendingFiles.isEmpty()) {
+        if (pendingUnits.isEmpty()) {
             _uiState.value = DashboardUiState.Idle(
-                totalFiles = discoveredFiles.size,
+                totalFiles = pairedUnits.size,
                 renamedFiles = currentDocs.count { it.isRenamed },
                 pendingAiFiles = pendingDocs.size,
                 documents = currentDocs,
@@ -443,33 +539,44 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        val queuedDocs = pendingFiles.map { file ->
-            pendingDocs.firstOrNull { it.currentPath == file.absolutePath } ?: DocumentEntity(
-                id = file.absolutePath.hashCode().toString(),
-                originalPath = file.absolutePath,
-                originalName = file.name,
-                currentPath = file.absolutePath,
-                currentName = file.name,
-                category = com.docuvault.app.domain.model.DocumentCategory.OTHER,
-                subType = "Ready to process",
-                aiReason = "Choose local or API-assisted processing to organize this document.",
-                sizeBytes = file.length(),
-                lastModifiedMs = file.lastModified(),
-                isRenamed = false
-            )
+        val queuedDocs = pendingUnits.map { unit ->
+            val file = unit.primaryFile
+            val backFile = unit.backFile
+            pendingDocs.firstOrNull { it.currentPath == file.absolutePath && it.backPath == backFile?.absolutePath }
+                ?: DocumentEntity(
+                    id = file.absolutePath.hashCode().toString(),
+                    originalPath = file.absolutePath,
+                    originalName = file.name,
+                    currentPath = file.absolutePath,
+                    currentName = file.name,
+                    category = com.docuvault.app.domain.model.DocumentCategory.OTHER,
+                    subType = "Ready to process",
+                    aiReason = if (backFile != null) {
+                        "Front + Back paired (${file.name} + ${backFile.name}). Choose local or API-assisted processing."
+                    } else {
+                        "Choose local or API-assisted processing to organize this document."
+                    },
+                    sizeBytes = file.length() + (backFile?.length() ?: 0L),
+                    lastModifiedMs = file.lastModified(),
+                    isRenamed = false,
+                    backPath = backFile?.absolutePath,
+                    backName = backFile?.name,
+                    originalBackPath = backFile?.absolutePath,
+                    originalBackName = backFile?.name
+                )
         }
         pendingDocs.clear()
         pendingDocs.addAll(queuedDocs)
 
         if (useApiProcessing == null) {
             _uiState.value = DashboardUiState.Idle(
-                totalFiles = discoveredFiles.size,
+                totalFiles = pairedUnits.size,
                 renamedFiles = currentDocs.count { it.isRenamed },
                 pendingAiFiles = queuedDocs.size,
                 documents = currentDocs,
                 pendingDocuments = queuedDocs
             )
-            val pendingSignature = pendingFiles.map { it.absolutePath }.toSet()
+            val pendingSignature = pendingUnits.map { it.primaryFile.absolutePath }.toSet()
             if (pendingSignature != lastPromptedPendingSignature) {
                 lastPromptedPendingSignature = pendingSignature
                 _processingChoiceRequired.value = true
@@ -477,10 +584,16 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        val total = pendingFiles.size
+        val total = pendingUnits.size
         var geminiQuotaExpired = false
         var geminiServiceUnavailable = false
-        pendingFiles.forEachIndexed { index, file ->
+        val consumedCompanionPaths = mutableSetOf<String>()
+        pendingUnits.forEachIndexed { index, unit ->
+            val file = unit.primaryFile
+            if (file.absolutePath in consumedCompanionPaths) {
+                return@forEachIndexed
+            }
+
             _uiState.value = DashboardUiState.ProcessingBatch(
                 progress = ProcessingProgress(
                     totalInBatch = total,
@@ -491,13 +604,55 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 pendingDocuments = pendingDocs.toList()
             )
 
-            val text = extractedTextCache.getOrPut(fileStorageKey(file)) {
+            val frontText = extractedTextCache.getOrPut(fileStorageKey(file)) {
                 DocumentTextExtractor.extractText(ctx, file)
             }
+            var backFile = unit.backFile
+            if (backFile == null && DocumentSidePairer.isImageFile(file)) {
+                val sameDirCandidates = pendingUnits
+                    .drop(index + 1)
+                    .filter {
+                        it.backFile == null &&
+                            it.primaryFile.absolutePath !in consumedCompanionPaths &&
+                            it.primaryFile.parentFile?.absolutePath == file.parentFile?.absolutePath &&
+                            DocumentSidePairer.isImageFile(it.primaryFile)
+                    }
+                    .map { it.primaryFile }
+                if (sameDirCandidates.isNotEmpty()) {
+                    val candidateTexts = sameDirCandidates.associate { candidate ->
+                        val textForCandidate = extractedTextCache.getOrPut(fileStorageKey(candidate)) {
+                            DocumentTextExtractor.extractText(ctx, candidate)
+                        }
+                        candidate.absolutePath to textForCandidate
+                    }
+                    backFile = DocumentSidePairer.findCompanionBackFile(
+                        primaryFile = file,
+                        primaryText = frontText,
+                        candidates = sameDirCandidates
+                    ) { candidate ->
+                        candidateTexts[candidate.absolutePath]
+                    }
+                    if (backFile != null) {
+                        consumedCompanionPaths.add(backFile.absolutePath)
+                        pendingDocs.removeAll { it.currentPath == backFile.absolutePath }
+                        currentDocs.removeAll { it.currentPath == backFile.absolutePath }
+                        appendLog("🔗 Paired front + back: ${file.name} + ${backFile.name}")
+                    }
+                }
+            }
+
+            val backText = if (backFile != null) {
+                extractedTextCache.getOrPut(fileStorageKey(backFile)) {
+                    DocumentTextExtractor.extractText(ctx, backFile)
+                }
+            } else ""
+            val text = listOf(frontText, backText).filter { it.isNotBlank() }.joinToString("\n")
+
             if (!DocumentContentValidator.isValidDocumentContent(text)) {
                 invalidPaths.add(file.absolutePath)
-                currentDocs.removeAll { it.currentPath == file.absolutePath }
-                pendingDocs.removeAll { it.currentPath == file.absolutePath }
+                if (backFile != null) invalidPaths.add(backFile.absolutePath)
+                currentDocs.removeAll { it.currentPath == file.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
+                pendingDocs.removeAll { it.currentPath == file.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
                 savePersistedSets()
                 appendLog("🚫 Invalid (no document text): ${file.name}")
                 delay(200L)
@@ -540,6 +695,13 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 ""
             }
 
+            val originalBackName = backFile?.let { bf ->
+                fileSummariesMap[file.absolutePath]
+                    ?.optString("backOriginalName")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: bf.name
+            }
+
             if (apiKey.isNotBlank() && !geminiQuotaExpired && !geminiServiceUnavailable) {
                 val summaryPreview = text.take(160).replace('\n', ' ')
                 appendLog("📤 Summary [${file.name}]: $summaryPreview")
@@ -568,14 +730,13 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     android.util.Log.d("DocuVaultRename", "${file.name} -> $chosenName (source=Local, quotaExpired=true)")
                     appendLog("⚡ Local fallback [${file.name}]: $chosenName")
 
-                    val renamed = withContext(Dispatchers.IO) {
-                        PhysicalRenamer.renameFilePhysically(ctx, file, chosenName)
+                    val oldFrontKey = fileStorageKey(file)
+                    val oldBackKey = backFile?.let { fileStorageKey(it) }
+                    val (finalFile, finalBack, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
+                    markUnitProcessed(oldFrontKey, finalFile, oldBackKey, finalBack, ProcessingStateStore.STATE_LOCAL)
+                    if (contentHash != null) {
+                        contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
                     }
-                    val finalFile = renamed ?: file
-                    processedStatusMap[fileStorageKey(finalFile)] = ProcessingStateStore.STATE_LOCAL
-                if (contentHash != null) {
-                    contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
-                }
                     recordFileSummary(
                         originalName = file.name,
                         finalFile = finalFile,
@@ -583,12 +744,16 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         extractedText = text,
                         apiPrompt = callResult.promptSent,
                         apiResponse = callResult.rawResponse,
-                        oldPath = file.absolutePath
+                        oldPath = file.absolutePath,
+                        categoryName = localResult.category.name,
+                        backFile = finalBack,
+                        backOriginalName = originalBackName,
+                        oldBackPath = backFile?.absolutePath
                     )
                     savePersistedSets()
 
-                    pendingDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath }
-                    currentDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath }
+                    pendingDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
+                    currentDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
                     currentDocs.add(
                         0,
                         DocumentEntity(
@@ -601,12 +766,16 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                             subType = localResult.subType,
                             aiReason = "Gemini quota expired; renamed locally: ${localResult.reason}",
                             contentSummary = cleanSummary,
-                            sizeBytes = finalFile.length(),
+                            sizeBytes = finalFile.length() + (finalBack?.length() ?: 0L),
                             lastModifiedMs = finalFile.lastModified(),
-                            isRenamed = renamed != null,
+                            isRenamed = anyRenamed,
                             processingSource = "Local",
                             apiPrompt = callResult.promptSent,
-                            apiResponse = callResult.rawResponse
+                            apiResponse = callResult.rawResponse,
+                            backPath = finalBack?.absolutePath,
+                            backName = finalBack?.name,
+                            originalBackPath = backFile?.absolutePath,
+                            originalBackName = originalBackName
                         )
                     )
                     delay(300L)
@@ -620,14 +789,13 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         android.util.Log.d("DocuVaultRename", "${file.name} -> $chosenName (source=Local, apiFailed)")
                         appendLog("⚠️ AI failed [${file.name}]; renamed locally: $chosenName")
 
-                        val renamed = withContext(Dispatchers.IO) {
-                            PhysicalRenamer.renameFilePhysically(ctx, file, chosenName)
+                        val oldFrontKey = fileStorageKey(file)
+                        val oldBackKey = backFile?.let { fileStorageKey(it) }
+                        val (finalFile, finalBack, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
+                        markUnitProcessed(oldFrontKey, finalFile, oldBackKey, finalBack, ProcessingStateStore.STATE_LOCAL)
+                        if (contentHash != null) {
+                            contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
                         }
-                        val finalFile = renamed ?: file
-                        processedStatusMap[fileStorageKey(finalFile)] = ProcessingStateStore.STATE_LOCAL
-                if (contentHash != null) {
-                    contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
-                }
                         recordFileSummary(
                             originalName = file.name,
                             finalFile = finalFile,
@@ -635,12 +803,16 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                             extractedText = text,
                             apiPrompt = callResult.promptSent,
                             apiResponse = callResult.rawResponse,
-                            oldPath = file.absolutePath
+                            oldPath = file.absolutePath,
+                            categoryName = localResult.category.name,
+                            backFile = finalBack,
+                            backOriginalName = originalBackName,
+                            oldBackPath = backFile?.absolutePath
                         )
                         savePersistedSets()
 
-                        pendingDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath }
-                        currentDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath }
+                        pendingDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
+                        currentDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
                         currentDocs.add(
                             0,
                             DocumentEntity(
@@ -653,19 +825,23 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                                 subType = localResult.subType,
                                 aiReason = localResult.reason,
                                 contentSummary = cleanSummary,
-                                sizeBytes = finalFile.length(),
+                                sizeBytes = finalFile.length() + (finalBack?.length() ?: 0L),
                                 lastModifiedMs = finalFile.lastModified(),
-                                isRenamed = renamed != null,
+                                isRenamed = anyRenamed,
                                 processingSource = "Local",
                                 apiPrompt = callResult.promptSent,
-                                apiResponse = callResult.rawResponse
+                                apiResponse = callResult.rawResponse,
+                                backPath = finalBack?.absolutePath,
+                                backName = finalBack?.name,
+                                originalBackPath = backFile?.absolutePath,
+                                originalBackName = originalBackName
                             )
                         )
                         delay(300L)
                         return@forEachIndexed
                     }
 
-                    pendingDocs.removeAll { it.currentPath == file.absolutePath }
+                    pendingDocs.removeAll { it.currentPath == file.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
                     pendingDocs.add(
                         DocumentEntity(
                             id = file.absolutePath.hashCode().toString(),
@@ -677,12 +853,16 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                             subType = "Pending AI",
                             aiReason = "AI unavailable or rate-limited; kept pending for retry.",
                             contentSummary = cleanSummary,
-                            sizeBytes = file.length(),
+                            sizeBytes = file.length() + (backFile?.length() ?: 0L),
                             lastModifiedMs = file.lastModified(),
                             isRenamed = false,
                             processingSource = "Pending",
                             apiPrompt = callResult.promptSent,
-                            apiResponse = callResult.rawResponse
+                            apiResponse = callResult.rawResponse,
+                            backPath = backFile?.absolutePath,
+                            backName = backFile?.name,
+                            originalBackPath = backFile?.absolutePath,
+                            originalBackName = originalBackName
                         )
                     )
                     appendLog("⏳ Pending AI [${file.name}]: AI unavailable/rate-limited; keeping file pending.")
@@ -698,20 +878,15 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 val chosenName = validatedGemini.suggestedNameWithoutExt
                 android.util.Log.d("DocuVaultRename", "${file.name} -> $chosenName (source=API)")
 
-                val oldKey = fileStorageKey(file)
+                val oldFrontKey = fileStorageKey(file)
+                val oldBackKey = backFile?.let { fileStorageKey(it) }
                 val trueOriginalName = fileSummariesMap[file.absolutePath]
                     ?.optString("originalName")
                     ?.takeIf { it.isNotBlank() }
                     ?: file.name
 
-                val renamed = withContext(Dispatchers.IO) {
-                    PhysicalRenamer.renameFilePhysically(ctx, file, chosenName)
-                }
-                val finalFile = renamed ?: file
-                if (renamed != null) {
-                    processedStatusMap.remove(oldKey)
-                }
-                processedStatusMap[fileStorageKey(finalFile)] = ProcessingStateStore.STATE_API
+                val (finalFile, finalBack, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
+                markUnitProcessed(oldFrontKey, finalFile, oldBackKey, finalBack, ProcessingStateStore.STATE_API)
                 if (contentHash != null) {
                     contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
                 }
@@ -723,12 +898,15 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     apiPrompt = callResult.promptSent,
                     apiResponse = callResult.rawResponse,
                     oldPath = file.absolutePath,
-                    categoryName = validatedGemini.category.name
+                    categoryName = validatedGemini.category.name,
+                    backFile = finalBack,
+                    backOriginalName = originalBackName,
+                    oldBackPath = backFile?.absolutePath
                 )
                 savePersistedSets()
 
-                pendingDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath }
-                currentDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath }
+                pendingDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
+                currentDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
                 currentDocs.add(
                     0,
                     DocumentEntity(
@@ -741,15 +919,19 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         subType = validatedGemini.subType,
                         aiReason = validatedGemini.reason,
                         contentSummary = cleanSummary,
-                        sizeBytes = finalFile.length(),
+                        sizeBytes = finalFile.length() + (finalBack?.length() ?: 0L),
                         lastModifiedMs = finalFile.lastModified(),
-                        isRenamed = renamed != null,
+                        isRenamed = anyRenamed,
                         processingSource = "API",
                         apiPrompt = callResult.promptSent,
-                        apiResponse = callResult.rawResponse
+                        apiResponse = callResult.rawResponse,
+                        backPath = finalBack?.absolutePath,
+                        backName = finalBack?.name,
+                        originalBackPath = backFile?.absolutePath,
+                        originalBackName = originalBackName
                     )
                 )
-                appendLog("🔄 Organized (API): ${finalFile.name}")
+                appendLog("🔄 Organized (API): ${finalFile.name}" + if (finalBack != null) " (+ ${finalBack.name})" else "")
                 delay(2500L)
             } else if (!localResult.isLowConfidence || geminiQuotaExpired || geminiServiceUnavailable) {
                 if (processedStatusMap[fileStorageKey(file)] == ProcessingStateStore.STATE_LOCAL) {
@@ -781,19 +963,28 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 android.util.Log.d("DocuVaultRename", "${file.name} -> $chosenName (source=Local)")
                 appendLog("⚡ Offline [${file.name}]: $chosenName")
 
-                val renamed = withContext(Dispatchers.IO) {
-                    PhysicalRenamer.renameFilePhysically(ctx, file, chosenName)
-                }
-                val finalFile = renamed ?: file
-                processedStatusMap[fileStorageKey(finalFile)] = ProcessingStateStore.STATE_LOCAL
+                val oldFrontKey = fileStorageKey(file)
+                val oldBackKey = backFile?.let { fileStorageKey(it) }
+                val (finalFile, finalBack, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
+                markUnitProcessed(oldFrontKey, finalFile, oldBackKey, finalBack, ProcessingStateStore.STATE_LOCAL)
                 if (contentHash != null) {
                     contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
                 }
-                recordFileSummary(file.name, finalFile, "Local", text, oldPath = file.absolutePath, categoryName = chosenCategory.name)
+                recordFileSummary(
+                    originalName = file.name,
+                    finalFile = finalFile,
+                    source = "Local",
+                    extractedText = text,
+                    oldPath = file.absolutePath,
+                    categoryName = chosenCategory.name,
+                    backFile = finalBack,
+                    backOriginalName = originalBackName,
+                    oldBackPath = backFile?.absolutePath
+                )
                 savePersistedSets()
 
-                pendingDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath }
-                currentDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath }
+                pendingDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
+                currentDocs.removeAll { it.currentPath == file.absolutePath || it.currentPath == finalFile.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
                 currentDocs.add(
                     0,
                     DocumentEntity(
@@ -806,15 +997,19 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         subType = chosenSubType,
                         aiReason = chosenReason,
                         contentSummary = cleanSummary,
-                        sizeBytes = finalFile.length(),
+                        sizeBytes = finalFile.length() + (finalBack?.length() ?: 0L),
                         lastModifiedMs = finalFile.lastModified(),
-                        isRenamed = renamed != null,
-                        processingSource = "Local"
+                        isRenamed = anyRenamed,
+                        processingSource = "Local",
+                        backPath = finalBack?.absolutePath,
+                        backName = finalBack?.name,
+                        originalBackPath = backFile?.absolutePath,
+                        originalBackName = originalBackName
                     )
                 )
                 delay(300L)
             } else {
-                pendingDocs.removeAll { it.currentPath == file.absolutePath }
+                pendingDocs.removeAll { it.currentPath == file.absolutePath || (backFile != null && it.currentPath == backFile.absolutePath) }
                 pendingDocs.add(
                     DocumentEntity(
                         id = file.absolutePath.hashCode().toString(),
@@ -826,10 +1021,14 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         subType = "Pending AI",
                         aiReason = "Insufficient offline data. Add Gemini API key in Settings to rename.",
                         contentSummary = cleanSummary,
-                        sizeBytes = file.length(),
+                        sizeBytes = file.length() + (backFile?.length() ?: 0L),
                         lastModifiedMs = file.lastModified(),
                         isRenamed = false,
-                        processingSource = "Pending"
+                        processingSource = "Pending",
+                        backPath = backFile?.absolutePath,
+                        backName = backFile?.name,
+                        originalBackPath = backFile?.absolutePath,
+                        originalBackName = originalBackName
                     )
                 )
                 appendLog("⏳ Pending AI [${file.name}]: Insufficient offline data (configure API key in Settings).")
@@ -840,11 +1039,19 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         val postRenameFiles = withContext(Dispatchers.IO) {
             StorageCrawler.crawl(maxFiles = 2000)
         }
+        val postRenameNonDuplicates = postRenameFiles.filter { it.absolutePath !in duplicatePaths }
+        val postRenameUnits = DocumentSidePairer.pairFiles(
+            files = postRenameNonDuplicates,
+            persistedBackByPrimary = buildPersistedBackMap()
+        ) { file ->
+            extractedTextCache[fileStorageKey(file)]
+                ?: fileSummariesMap[file.absolutePath]?.optString("summary")?.takeIf { it.isNotBlank() }
+        }
         lastCrawledSignature = currentSignature
-        _crawledFilesCount.value = postRenameFiles.size
+        _crawledFilesCount.value = postRenameUnits.size
 
         _uiState.value = DashboardUiState.Idle(
-            totalFiles = postRenameFiles.size,
+            totalFiles = postRenameUnits.size,
             renamedFiles = currentDocs.count { it.isRenamed },
             pendingAiFiles = pendingDocs.size,
             documents = currentDocs,
@@ -940,6 +1147,22 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             revertedPaths.add(revertedFileObj.absolutePath)
             processedStatusMap.remove(fileStorageKey(file))
             processedStatusMap.remove(fileStorageKey(revertedFileObj))
+
+            val backPath = target.backPath
+            val origBackName = target.originalBackName
+            if (!backPath.isNullOrBlank() && !origBackName.isNullOrBlank()) {
+                val backFile = File(backPath)
+                val revertedBack = if (backFile.exists()) {
+                    withContext(Dispatchers.IO) {
+                        PhysicalRenamer.revertRename(getApplication(), backFile, origBackName)
+                    }
+                } else null
+                val revertedBackObj = revertedBack ?: File(target.originalBackPath ?: backPath)
+                revertedPaths.add(revertedBackObj.absolutePath)
+                processedStatusMap.remove(fileStorageKey(backFile))
+                processedStatusMap.remove(fileStorageKey(revertedBackObj))
+            }
+
             fileSummariesMap.remove(file.absolutePath)
             savePersistedSets()
 

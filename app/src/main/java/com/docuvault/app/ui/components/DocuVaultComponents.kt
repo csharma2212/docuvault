@@ -154,7 +154,7 @@ fun BatchProcessingBanner(
 @Composable
 fun DocumentCard(
     doc: DocumentEntity,
-    onOpenFile: (DocumentEntity) -> Unit,
+    onOpenFile: (DocumentEntity, String?) -> Unit,
     onUndo: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -179,11 +179,18 @@ fun DocumentCard(
         else -> DocuVaultColors.AccentAmber
     }
     var showApiDialog by remember { mutableStateOf(false) }
+    var showSideChooserDialog by remember { mutableStateOf(false) }
 
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { onOpenFile(doc) },
+            .clickable {
+                if (doc.hasBackSide) {
+                    showSideChooserDialog = true
+                } else {
+                    onOpenFile(doc, null)
+                }
+            },
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = DocuVaultColors.Surface1),
         border = BorderStroke(1.dp, DocuVaultColors.Border)
@@ -224,6 +231,23 @@ fun DocumentCard(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                    if (doc.hasBackSide) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(DocuVaultColors.Primary.copy(alpha = 0.16f))
+                                .border(1.dp, DocuVaultColors.Primary.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "2 SIDES",
+                                color = DocuVaultColors.Primary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
                 Text(
                     text = if (doc.isRenamed) "Synced" else "Pending",
@@ -240,6 +264,17 @@ fun DocumentCard(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
+            if (!doc.backName.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Back: ${doc.backName}",
+                    color = DocuVaultColors.Primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Original: ${doc.originalPath}",
@@ -380,6 +415,64 @@ fun DocumentCard(
             confirmButton = {
                 TextButton(onClick = { showApiDialog = false }) {
                     Text("Close", color = DocuVaultColors.Primary)
+                }
+            }
+        )
+    }
+
+    if (showSideChooserDialog && doc.hasBackSide) {
+        AlertDialog(
+            onDismissRequest = { showSideChooserDialog = false },
+            containerColor = DocuVaultColors.Surface1,
+            title = {
+                Text(
+                    text = "Open Document Side",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showSideChooserDialog = false
+                            onOpenFile(doc, doc.currentPath)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, DocuVaultColors.Primary.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = "Front: ${doc.currentName}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showSideChooserDialog = false
+                            onOpenFile(doc, doc.backPath)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, DocuVaultColors.Primary.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = "Back: ${doc.backName ?: "Back Side"}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSideChooserDialog = false }) {
+                    Text("Cancel", color = DocuVaultColors.TextMuted)
                 }
             }
         )

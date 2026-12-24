@@ -120,7 +120,7 @@ class MainActivity : ComponentActivity() {
                     isPickerMode = isPickerMode,
                     onOpenAllFilesSettings = { openAllFilesAccessSettings() },
                     onOpenAiStudioKeyPage = { openAiStudioKeyPage() },
-                    onOpenDocument = { doc -> openFileInSupportedApp(doc) },
+                    onOpenDocument = { doc, filePathOverride -> openFileInSupportedApp(doc, filePathOverride) },
                     onConfirmPickerSelection = { selectedDocs ->
                         if (selectedDocs.isEmpty()) {
                             viewModel.showToast("Select at least one document.")
@@ -135,10 +135,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun collectDocumentFiles(selectedDocs: List<DocumentEntity>): List<File> {
+        val files = mutableListOf<File>()
+        for (doc in selectedDocs) {
+            val front = File(doc.currentPath)
+            if (front.exists()) files.add(front)
+            val backPath = doc.backPath
+            if (!backPath.isNullOrBlank()) {
+                val back = File(backPath)
+                if (back.exists()) files.add(back)
+            }
+        }
+        return files
+    }
+
     private fun returnSelectedDocumentsToCaller(selectedDocs: List<DocumentEntity>) {
-        val uris = selectedDocs.mapNotNull { doc ->
-            val file = File(doc.currentPath)
-            if (file.exists()) FileProvider.getUriForFile(this, "${packageName}.fileprovider", file) else null
+        val uris = collectDocumentFiles(selectedDocs).map { file ->
+            FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
         }
         if (uris.isEmpty()) {
             viewModel.showToast("Selected file(s) not found on storage.")
@@ -159,12 +172,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun attachFilesViaAppChooser(selectedDocs: List<DocumentEntity>) {
-        val uris = ArrayList<Uri>()
-        for (doc in selectedDocs) {
-            val file = File(doc.currentPath)
-            if (file.exists()) {
-                uris.add(FileProvider.getUriForFile(this, "${packageName}.fileprovider", file))
-            }
+        val files = collectDocumentFiles(selectedDocs)
+        val uris = ArrayList<Uri>(files.size)
+        for (file in files) {
+            uris.add(FileProvider.getUriForFile(this, "${packageName}.fileprovider", file))
         }
         if (uris.isEmpty()) {
             viewModel.showToast("Selected file(s) not found on storage.")
@@ -172,7 +183,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val shareIntent = if (uris.size == 1) {
-            val file = File(selectedDocs.first().currentPath)
+            val file = files.first()
             val ext = file.extension.lowercase()
             val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
             Intent(Intent.ACTION_SEND).apply {
@@ -195,8 +206,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openFileInSupportedApp(doc: DocumentEntity) {
-        val file = File(doc.currentPath)
+    private fun openFileInSupportedApp(doc: DocumentEntity, filePathOverride: String? = null) {
+        val targetPath = filePathOverride ?: doc.currentPath
+        val file = File(targetPath)
         if (!file.exists()) {
             viewModel.showToast("File not found on storage.")
             return
@@ -252,7 +264,7 @@ fun DocuVaultApp(
     isPickerMode: Boolean = false,
     onOpenAllFilesSettings: () -> Unit,
     onOpenAiStudioKeyPage: () -> Unit,
-    onOpenDocument: (DocumentEntity) -> Unit,
+    onOpenDocument: (DocumentEntity, String?) -> Unit,
     onConfirmPickerSelection: (List<DocumentEntity>) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -742,7 +754,7 @@ private fun OrganizedTab(
     uiState: DashboardUiState,
     crawledFilesCount: Int,
     hasPermission: Boolean,
-    onOpenFile: (DocumentEntity) -> Unit,
+    onOpenFile: (DocumentEntity, String?) -> Unit,
     onUndo: (String) -> Unit,
     onChooseProcessing: () -> Unit
 ) {

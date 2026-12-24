@@ -5,6 +5,7 @@ import com.docuvault.app.data.remote.GeminiApiKeyStore
 import com.docuvault.app.data.remote.GeminiNamingClient
 import com.docuvault.app.data.remote.GeminiNamingResult
 import com.docuvault.app.data.remote.WebDocumentStructureLookup
+import com.docuvault.app.data.storage.DocuVaultDocumentsProvider
 import com.docuvault.app.data.storage.ProcessingStateStore
 import com.docuvault.app.data.storage.StorageCrawler
 import com.docuvault.app.worker.ApiUpgradeNotification
@@ -16,6 +17,7 @@ import com.docuvault.app.domain.search.DocumentSearchEngine
 import com.docuvault.app.domain.search.DocumentSortOption
 import com.docuvault.app.domain.taxonomy.DocumentAnchorDetector
 import com.docuvault.app.domain.taxonomy.DocumentContentValidator
+import com.docuvault.app.domain.taxonomy.DocumentSidePairer
 import com.docuvault.app.domain.taxonomy.DocumentTaxonomyEngine
 import com.docuvault.app.domain.taxonomy.NamingConsistencyGuard
 import com.docuvault.app.domain.taxonomy.NamingQualityComparator
@@ -512,5 +514,85 @@ class DocuVaultUnitTest {
         val fp2 = Sha256Deduplicator.contentFingerprint(prescription.replace("\n", "   "))
         assertTrue(fp1 != null && fp1 == fp2)
         assertEquals(null, Sha256Deduplicator.contentFingerprint("too short"))
+    }
+
+    @Test
+    fun documentsProvider_virtualCategoryFoldersAndSorting_work() {
+        assertTrue(DocuVaultDocumentsProvider.VIRTUAL_CATEGORY_FOLDERS_ENABLED)
+        assertEquals(DocumentCategory.MEDICAL, DocuVaultDocumentsProvider.parseCategory("MEDICAL"))
+        assertEquals(DocumentCategory.FINANCE, DocuVaultDocumentsProvider.parseCategory("Finance"))
+        assertEquals(DocumentCategory.OTHER, DocuVaultDocumentsProvider.parseCategory("unknown"))
+
+        val medId = DocuVaultDocumentsProvider.categoryDocId(DocumentCategory.MEDICAL)
+        assertEquals(DocumentCategory.MEDICAL, DocuVaultDocumentsProvider.parseCategoryFromDocId(medId))
+        assertEquals(null, DocuVaultDocumentsProvider.parseCategoryFromDocId("docuvault_dir_root"))
+
+        val d1 = DocumentEntity(
+            id = "1", originalPath = "/a", originalName = "a.pdf",
+            currentPath = "/a", currentName = "B_Report.pdf",
+            category = DocumentCategory.MEDICAL, subType = "Lab", aiReason = "",
+            sizeBytes = 300, lastModifiedMs = 100
+        )
+        val d2 = DocumentEntity(
+            id = "2", originalPath = "/b", originalName = "b.pdf",
+            currentPath = "/b", currentName = "A_Card.pdf",
+            category = DocumentCategory.IDENTITY, subType = "ID", aiReason = "",
+            sizeBytes = 100, lastModifiedMs = 300
+        )
+        val docs = listOf(d1, d2)
+
+        assertEquals(listOf("2", "1"), DocuVaultDocumentsProvider.sortDocuments(docs, null).map { it.id })
+        assertEquals(listOf("2", "1"), DocuVaultDocumentsProvider.sortDocuments(docs, "_display_name ASC").map { it.id })
+        assertEquals(listOf("1", "2"), DocuVaultDocumentsProvider.sortDocuments(docs, "_display_name DESC").map { it.id })
+        assertEquals(listOf("1", "2"), DocuVaultDocumentsProvider.sortDocuments(docs, "_size DESC").map { it.id })
+    }
+
+    @Test
+    fun documentSidePairer_pairsFrontAndBackAndCountsAsOne() {
+        val dir = tempFolder.newFolder("scans")
+        val frontByName = java.io.File(dir, "aadhaar_front.jpg").apply { writeText("f") }
+        val backByName = java.io.File(dir, "aadhaar_back.jpg").apply { writeText("b") }
+        val standalonePdf = java.io.File(dir, "invoice.pdf").apply { writeText("p") }
+
+        val namedPairs = DocumentSidePairer.pairFiles(listOf(backByName, frontByName, standalonePdf))
+        assertEquals(2, namedPairs.size)
+        val aadhaarPair = namedPairs.first { it.primaryFile == frontByName }
+        assertEquals(backByName, aadhaarPair.backFile)
+        assertEquals(2, aadhaarPair.sideCount)
+
+        // Generic camera filenames paired via shared Aadhaar number / complementary front-back OCR
+        val camFront = java.io.File(dir, "IMG_20261225_001.jpg").apply { writeText("1") }
+        val camBack = java.io.File(dir, "IMG_20261225_002.jpg").apply { writeText("2") }
+        val otherMedical = java.io.File(dir, "IMG_20261225_003.jpg").apply { writeText("3") }
+        val texts = mapOf(
+            camFront.absolutePath to "Government of India Chandan Sharma DOB 1990-05-01 Male 1234 5678 9012",
+            camBack.absolutePath to "Unique Identification Authority of India Address S/O Ramesh Sharma Noida PIN 201301 1234 5678 9012",
+            otherMedical.absolutePath to "Apollo Diagnostics Patient Name: Chandan Lab No: 99123 HbA1c 5.4"
+        )
+        val ocrPairs = DocumentSidePairer.pairFiles(
+            files = listOf(camBack, camFront, otherMedical),
+            textProvider = { texts[it.absolutePath] }
+        )
+        assertEquals(2, ocrPairs.size)
+        val pairedCam = ocrPairs.first { it.backFile != null }
+        assertEquals(camFront, pairedCam.primaryFile)
+        assertEquals(camBack, pairedCam.backFile)
+
+        val entity = DocumentEntity(
+            id = "e1",
+            originalPath = camFront.absolutePath,
+            originalName = camFront.name,
+            currentPath = camFront.absolutePath,
+            currentName = "Chandan_UIDAI_Aadhaar_Front.jpg",
+            category = DocumentCategory.IDENTITY,
+            subType = "Aadhaar",
+            aiReason = "Paired",
+            sizeBytes = 2L,
+            lastModifiedMs = 100L,
+            backPath = camBack.absolutePath,
+            backName = "Chandan_UIDAI_Aadhaar_Back.jpg"
+        )
+        assertTrue(entity.hasBackSide)
+        assertEquals(2, entity.sideCount)
     }
 }

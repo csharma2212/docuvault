@@ -26,7 +26,17 @@ class DocuVaultDocumentsProvider : DocumentsProvider() {
 
     companion object {
         private const val ROOT_ID = "docuvault_root"
-        private const val ROOT_DOC_ID = "docuvault_dir_root"
+        internal const val ROOT_DOC_ID = "docuvault_dir_root"
+        internal const val RECENT_DOC_ID = "docuvault_dir_recent"
+        internal const val CATEGORY_DOC_PREFIX = "docuvault_dir_cat_"
+        internal const val RECENT_LIMIT = 50
+
+        /**
+         * Feature toggle for virtual category & Recent folders in DocumentsUI.
+         * Set to false (or set pref "virtual_folders_enabled" = false) to revert to flat listing.
+         */
+        internal const val VIRTUAL_CATEGORY_FOLDERS_ENABLED = true
+        private const val PREF_VIRTUAL_FOLDERS_ENABLED = "virtual_folders_enabled"
 
         private val DEFAULT_ROOT_PROJECTION = arrayOf(
             Root.COLUMN_ROOT_ID,
@@ -47,6 +57,43 @@ class DocuVaultDocumentsProvider : DocumentsProvider() {
             Document.COLUMN_SIZE,
             Document.COLUMN_SUMMARY
         )
+
+        internal fun parseCategory(raw: String?): DocumentCategory {
+            if (raw.isNullOrBlank()) return DocumentCategory.OTHER
+            return DocumentCategory.entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) || it.displayName.equals(raw, ignoreCase = true)
+            } ?: DocumentCategory.OTHER
+        }
+
+        internal fun categoryDocId(category: DocumentCategory): String =
+            "$CATEGORY_DOC_PREFIX${category.name}"
+
+        internal fun parseCategoryFromDocId(documentId: String): DocumentCategory? {
+            if (!documentId.startsWith(CATEGORY_DOC_PREFIX)) return null
+            val name = documentId.removePrefix(CATEGORY_DOC_PREFIX)
+            return DocumentCategory.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        }
+
+        internal fun sortDocuments(
+            docs: List<DocumentEntity>,
+            sortOrder: String?
+        ): List<DocumentEntity> {
+            val normalized = sortOrder?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return when {
+                normalized.contains(Document.COLUMN_DISPLAY_NAME) && normalized.contains("desc") ->
+                    docs.sortedByDescending { it.currentName.lowercase(Locale.ROOT) }
+                normalized.contains(Document.COLUMN_DISPLAY_NAME) ->
+                    docs.sortedBy { it.currentName.lowercase(Locale.ROOT) }
+                normalized.contains(Document.COLUMN_SIZE) && normalized.contains("asc") ->
+                    docs.sortedBy { it.sizeBytes }
+                normalized.contains(Document.COLUMN_SIZE) ->
+                    docs.sortedByDescending { it.sizeBytes }
+                normalized.contains(Document.COLUMN_LAST_MODIFIED) && normalized.contains("asc") ->
+                    docs.sortedBy { it.lastModifiedMs }
+                else ->
+                    docs.sortedByDescending { it.lastModifiedMs }
+            }
+        }
     }
 
     override fun onCreate(): Boolean = true
@@ -68,15 +115,33 @@ class DocuVaultDocumentsProvider : DocumentsProvider() {
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
         val result = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
         if (documentId == ROOT_DOC_ID) {
-            result.newRow().apply {
-                add(Document.COLUMN_DOCUMENT_ID, ROOT_DOC_ID)
-                add(Document.COLUMN_MIME_TYPE, Document.MIME_TYPE_DIR)
-                add(Document.COLUMN_DISPLAY_NAME, "DocuVault Organized")
-                add(Document.COLUMN_LAST_MODIFIED, System.currentTimeMillis())
-                add(Document.COLUMN_FLAGS, 0)
-                add(Document.COLUMN_SIZE, 0L)
-                add(Document.COLUMN_SUMMARY, "Search by name or document summary")
-            }
+            includeDirectoryRow(
+                cursor = result,
+                docId = ROOT_DOC_ID,
+                displayName = "DocuVault Organized",
+                summary = "Browse by category or search by name/summary"
+            )
+            return result
+        }
+
+        if (documentId == RECENT_DOC_ID) {
+            includeDirectoryRow(
+                cursor = result,
+                docId = RECENT_DOC_ID,
+                displayName = "Recent",
+                summary = "Newest documents first"
+            )
+            return result
+        }
+
+        val category = parseCategoryFromDocId(documentId)
+        if (category != null) {
+            includeDirectoryRow(
+                cursor = result,
+                docId = documentId,
+                displayName = category.displayName,
+                summary = "${category.displayName} documents"
+            )
             return result
         }
 
@@ -94,13 +159,63 @@ class DocuVaultDocumentsProvider : DocumentsProvider() {
     ): Cursor {
         val result = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
         val docs = loadPersistedDocuments()
-        for (doc in docs) {
-            val file = File(doc.currentPath)
-            if (file.exists() && file.isFile) {
-                includeFileRow(result, file, doc.contentSummary)
+
+        if (!isVirtualFoldersEnabled()) {
+            appendFileRows(result, sortDocuments(docs, sortOrder))
+            return result
+        }
+
+        when {
+            parentDocumentId == ROOT_DOC_ID -> {
+                if (docs.isNotEmpty()) {
+                    val recentCount = minOf(docs.size, RECENT_LIMIT)
+                    includeDirectoryRow(
+                        cursor = result,
+                        docId = RECENT_DOC_ID,
+                        displayName = "Recent",
+                        summary = "$recentCount recent file(s)"
+                    )
+                    val countsByCategory = docs.groupingBy { it.category }.eachCount()
+                    for (cat in DocumentCategory.entries) {
+                        val count = countsByCategory[cat] ?: 0
+                        if (count > 0) {
+                            includeDirectoryRow(
+                                cursor = result,
+                                docId = categoryDocId(cat),
+                                displayName = cat.displayName,
+                                summary = "$count file(s)"
+                            )
+                        }
+                    }
+                }
+            }
+            parentDocumentId == RECENT_DOC_ID -> {
+                val recentDocs = docs.sortedByDescending { it.lastModifiedMs }.take(RECENT_LIMIT)
+                val ordered = if (sortOrder.isNullOrBlank()) recentDocs else sortDocuments(recentDocs, sortOrder)
+                appendFileRows(result, ordered)
+            }
+            else -> {
+                val category = parseCategoryFromDocId(parentDocumentId)
+                if (category != null) {
+                    val filtered = docs.filter { it.category == category }
+                    appendFileRows(result, sortDocuments(filtered, sortOrder))
+                }
             }
         }
         return result
+    }
+
+    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
+        if (parentDocumentId == ROOT_DOC_ID) {
+            if (documentId == RECENT_DOC_ID || parseCategoryFromDocId(documentId) != null) {
+                return true
+            }
+            return File(documentId).isFile
+        }
+        if (parentDocumentId == RECENT_DOC_ID || parseCategoryFromDocId(parentDocumentId) != null) {
+            return File(documentId).isFile
+        }
+        return false
     }
 
     override fun querySearchDocuments(
@@ -129,6 +244,38 @@ class DocuVaultDocumentsProvider : DocumentsProvider() {
         if (!file.exists()) throw FileNotFoundException("Document not found: $documentId")
         val accessMode = ParcelFileDescriptor.parseMode(mode)
         return ParcelFileDescriptor.open(file, accessMode)
+    }
+
+    private fun isVirtualFoldersEnabled(): Boolean {
+        val ctx = context ?: return VIRTUAL_CATEGORY_FOLDERS_ENABLED
+        val prefs = ctx.getSharedPreferences(ProcessingStateStore.PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(PREF_VIRTUAL_FOLDERS_ENABLED, VIRTUAL_CATEGORY_FOLDERS_ENABLED)
+    }
+
+    private fun includeDirectoryRow(
+        cursor: MatrixCursor,
+        docId: String,
+        displayName: String,
+        summary: String
+    ) {
+        cursor.newRow().apply {
+            add(Document.COLUMN_DOCUMENT_ID, docId)
+            add(Document.COLUMN_MIME_TYPE, Document.MIME_TYPE_DIR)
+            add(Document.COLUMN_DISPLAY_NAME, displayName)
+            add(Document.COLUMN_LAST_MODIFIED, System.currentTimeMillis())
+            add(Document.COLUMN_FLAGS, 0)
+            add(Document.COLUMN_SIZE, 0L)
+            add(Document.COLUMN_SUMMARY, summary)
+        }
+    }
+
+    private fun appendFileRows(cursor: MatrixCursor, docs: List<DocumentEntity>) {
+        for (doc in docs) {
+            val file = File(doc.currentPath)
+            if (file.exists() && file.isFile) {
+                includeFileRow(cursor, file, doc.contentSummary)
+            }
+        }
     }
 
     private fun includeFileRow(cursor: MatrixCursor, file: File, summary: String?) {
@@ -166,10 +313,18 @@ class DocuVaultDocumentsProvider : DocumentsProvider() {
         if (!rawSummaries.isNullOrBlank()) {
             runCatching {
                 val json = JSONObject(rawSummaries)
+                val pairedBackPaths = mutableSetOf<String>()
                 json.keys().forEach { path ->
+                    val bp = json.optJSONObject(path)?.optString("backPath", "").orEmpty()
+                    if (bp.isNotBlank()) pairedBackPaths.add(bp)
+                }
+                json.keys().forEach { path ->
+                    if (path in pairedBackPaths) return@forEach
                     val entry = json.optJSONObject(path) ?: return@forEach
                     val file = File(path)
                     if (file.exists() && file.isFile) {
+                        val backPath = entry.optString("backPath", "").takeIf { it.isNotBlank() }
+                        val backFile = backPath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
                         docs.add(
                             DocumentEntity(
                                 id = path.hashCode().toString(),
@@ -177,13 +332,17 @@ class DocuVaultDocumentsProvider : DocumentsProvider() {
                                 originalName = entry.optString("originalName", file.name),
                                 currentPath = path,
                                 currentName = file.name,
-                                category = DocumentCategory.OTHER,
+                                category = parseCategory(entry.optString("category", "")),
                                 subType = entry.optString("source", "Local"),
                                 aiReason = "",
                                 contentSummary = entry.optString("summary", ""),
                                 sizeBytes = file.length(),
                                 lastModifiedMs = file.lastModified(),
-                                isRenamed = true
+                                isRenamed = true,
+                                backPath = backFile?.absolutePath,
+                                backName = backFile?.name,
+                                originalBackPath = backFile?.absolutePath,
+                                originalBackName = entry.optString("backOriginalName", "").takeIf { it.isNotBlank() }
                             )
                         )
                     }

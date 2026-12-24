@@ -34,8 +34,18 @@ data class DocumentEntity(
     val isRenamed: Boolean = false,
     val processingSource: String = "Local",
     val apiPrompt: String? = null,
-    val apiResponse: String? = null
-)
+    val apiResponse: String? = null,
+    val backPath: String? = null,
+    val backName: String? = null,
+    val originalBackPath: String? = null,
+    val originalBackName: String? = null
+) {
+    val hasBackSide: Boolean
+        get() = !backPath.isNullOrBlank()
+
+    val sideCount: Int
+        get() = if (hasBackSide) 2 else 1
+}
 
 /**
  * Represents a detected exact binary duplicate via SHA-256.
