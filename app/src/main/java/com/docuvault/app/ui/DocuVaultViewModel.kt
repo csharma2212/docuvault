@@ -191,6 +191,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun fileStorageKey(file: File): String = ProcessingStateStore.fileStorageKey(file)
 
+    private fun resolveFileState(file: File): String? =
+        ProcessingStateStore.resolveFileState(file, processedStatusMap, fileSummariesMap)
+
     private fun loadPersistedSets() {
         val snapshot = ProcessingStateStore.load(getApplication())
         processedStatusMap.clear()
@@ -413,7 +416,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         val contentDuplicatePaths = mutableSetOf<String>()
         if (contentHashToPrimaryPath.isNotEmpty()) {
             val candidatesForContentCheck = discoveredFiles.filter { file ->
-                val state = processedStatusMap[fileStorageKey(file)]
+                val state = resolveFileState(file)
                 state != ProcessingStateStore.STATE_LOCAL &&
                     state != ProcessingStateStore.STATE_API &&
                     file.absolutePath !in revertedPaths &&
@@ -475,14 +478,14 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
         // Ensure all already-processed files (LOCAL or API) remain visible in Renamed Files
         pairedUnits.filter { unit ->
-            val state = processedStatusMap[fileStorageKey(unit.primaryFile)]
+            val state = resolveFileState(unit.primaryFile)
             state == ProcessingStateStore.STATE_LOCAL || state == ProcessingStateStore.STATE_API
         }.forEach { unit ->
             val file = unit.primaryFile
             val backFile = unit.backFile
             if (currentDocs.none { it.currentPath == file.absolutePath }) {
                 val json = fileSummariesMap[file.absolutePath]
-                val state = processedStatusMap[fileStorageKey(file)]
+                val state = resolveFileState(file)
                 val defaultSource = if (state == ProcessingStateStore.STATE_API) "API" else "Local"
                 val source = json?.optString("source", defaultSource)?.ifBlank { defaultSource } ?: defaultSource
                 val apiPrompt = json?.optString("apiPrompt", "")?.takeIf { it.isNotBlank() }
@@ -516,7 +519,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         val pendingUnits = pairedUnits.filter { unit ->
             val file = unit.primaryFile
             val backFile = unit.backFile
-            val state = processedStatusMap[fileStorageKey(file)]
+            val state = resolveFileState(file)
             val needsProcessing = if (useApiProcessing == true) {
                 state != ProcessingStateStore.STATE_API
             } else {
@@ -937,7 +940,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 if (processedStatusMap[fileStorageKey(file)] == ProcessingStateStore.STATE_LOCAL) {
                     return@forEachIndexed
                 }
-                val localLlmRaw = if (localResult.isLowConfidence || anchor == null) {
+                val localLlmRaw = if (localResult.isLowConfidence) {
                     LocalLlmNamingClient.suggestFilename(
                         context = ctx,
                         extractedText = text,
@@ -1060,7 +1063,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         lastPromptedPendingSignature = pendingDocs.map { it.currentPath }.toSet()
 
         val remainingForApi = postRenameFiles.filter { file ->
-            val state = processedStatusMap[fileStorageKey(file)]
+            val state = resolveFileState(file)
             state != ProcessingStateStore.STATE_API &&
                 file.absolutePath !in revertedPaths &&
                 file.absolutePath !in invalidPaths &&

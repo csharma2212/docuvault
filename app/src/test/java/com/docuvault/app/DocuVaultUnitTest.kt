@@ -595,4 +595,91 @@ class DocuVaultUnitTest {
         assertTrue(entity.hasBackSide)
         assertEquals(2, entity.sideCount)
     }
+
+    @Test
+    fun namingConsistencyGuard_choosesSameNameLocallyAndViaApi() {
+        val samples = listOf(
+            "Mr. CHANDAN SHARMA Lab No. 492396003 Reported 3/8/2025 LPL-NOIDA2 LAB",
+            "Daily Margin Statement as On Trade Date: 23/10/2026 Name: CHANDAN SHARMA For Zerodha Broking Limited",
+            "BOARDING PASS IndiGo Flight 6E 2134 Seat: 14A Passenger: Mr. Chandan Sharma Date 2026-05-29 BLR to DEL",
+            "HDFC ERGO General Insurance Motor Policy Private Car Registration No UP-70-GC-1986 Issuance Date 17/11/2026",
+            "Unique Identification Authority of India Aadhaar Chandan Sharma DOB 01/01/1990 1234 5678 9012"
+        )
+
+        for (text in samples) {
+            val local = DocumentTaxonomyEngine.classify(
+                extractedText = text,
+                originalFileName = "scan.pdf",
+                extension = "pdf",
+                fallbackTimestampMs = 0L
+            )
+            assertFalse(local.isLowConfidence)
+
+            val apiVariant = GeminiNamingResult(
+                suggestedNameWithoutExt = "Different_API_Name_2026",
+                category = local.category,
+                subType = "API Variant",
+                reason = "API paraphrase"
+            )
+            val guarded = NamingConsistencyGuard.verifyOrCorrect(text, apiVariant, local)
+            assertEquals(local.proposedNameWithoutExt, guarded.suggestedNameWithoutExt)
+            assertEquals(local.category, guarded.category)
+        }
+
+        // Low-confidence fallback strips generic category prefixes from LLM output
+        val lowConfLocal = DocumentTaxonomyEngine.classify(
+            extractedText = "123 456 789",
+            originalFileName = "note.jpg",
+            extension = "jpg",
+            fallbackTimestampMs = 0L
+        )
+        assertTrue(lowConfLocal.isLowConfidence)
+        val prefixedLlm = GeminiNamingResult(
+            suggestedNameWithoutExt = "Doc_Chandan_Receipt_Receipt_25Dec26",
+            category = DocumentCategory.OTHER,
+            subType = "Receipt",
+            reason = "LLM"
+        )
+        val normalized = NamingConsistencyGuard.verifyOrCorrect("123 456 789", prefixedLlm, lowConfLocal)
+        assertEquals("Chandan_Receipt_25Dec26", normalized.suggestedNameWithoutExt)
+    }
+
+    @Test
+    fun processingStateStore_resolveFileState_survivesTimestampAndSizeChangesAfterReopen() {
+        val dir = tempFolder.newFolder("reopen")
+        val front = java.io.File(dir, "Chandan_Aadhar_Card_01Jan24_Front.jpg").apply {
+            writeText("front-v1")
+            setLastModified(1_000_000L)
+        }
+        val back = java.io.File(dir, "Chandan_Aadhar_Card_01Jan24_Back.jpg").apply {
+            writeText("back-v1")
+            setLastModified(1_000_000L)
+        }
+
+        val statusMap = mutableMapOf(
+            ProcessingStateStore.fileStorageKey(front) to ProcessingStateStore.STATE_API,
+            ProcessingStateStore.fileStorageKey(back) to ProcessingStateStore.STATE_API
+        )
+        val summariesMap = mapOf(
+            front.absolutePath to org.json.JSONObject().apply {
+                put("source", "API")
+                put("backPath", back.absolutePath)
+            }
+        )
+
+        // Simulate external viewer touching lastModified & size when re-opening
+        front.writeText("front-v1-touched")
+        front.setLastModified(2_000_000L)
+        back.setLastModified(2_000_000L)
+
+        assertEquals(null, statusMap[ProcessingStateStore.fileStorageKey(front)])
+        assertEquals(
+            ProcessingStateStore.STATE_API,
+            ProcessingStateStore.resolveFileState(front, statusMap, summariesMap)
+        )
+        assertEquals(
+            ProcessingStateStore.STATE_API,
+            ProcessingStateStore.resolveFileState(back, statusMap, summariesMap)
+        )
+    }
 }

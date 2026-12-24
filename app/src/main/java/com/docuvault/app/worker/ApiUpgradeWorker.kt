@@ -50,9 +50,25 @@ class ApiUpgradeWorker(
             Sha256Deduplicator.findDuplicates(discoveredFiles).map { it.duplicatePath }.toSet()
         }
 
+        val pairedBackPaths = snapshot.fileSummariesMap.values
+            .mapNotNull { it.optString("backPath", "").takeIf { p -> p.isNotBlank() } }
+            .toSet()
+        val contentHashToPrimaryPath = mutableMapOf<String, String>()
+        snapshot.fileSummariesMap.forEach { (path, json) ->
+            val ch = json.optString("contentHash", "")
+            if (ch.isNotBlank() && java.io.File(path).exists()) {
+                contentHashToPrimaryPath.putIfAbsent(ch, path)
+            }
+        }
+
         val candidates = discoveredFiles.filter { file ->
-            val state = snapshot.processedStatusMap[ProcessingStateStore.fileStorageKey(file)]
+            val state = ProcessingStateStore.resolveFileState(
+                file,
+                snapshot.processedStatusMap,
+                snapshot.fileSummariesMap
+            )
             state != ProcessingStateStore.STATE_API &&
+                file.absolutePath !in pairedBackPaths &&
                 file.absolutePath !in snapshot.invalidPaths &&
                 file.absolutePath !in snapshot.revertedPaths &&
                 file.absolutePath !in duplicatePaths
@@ -79,6 +95,13 @@ class ApiUpgradeWorker(
             if (!DocumentContentValidator.isValidDocumentContent(text)) {
                 snapshot.invalidPaths.add(file.absolutePath)
                 ProcessingStateStore.save(applicationContext, snapshot)
+                continue
+            }
+
+            val contentHash = Sha256Deduplicator.contentFingerprint(text)
+            val existingPrimary = if (contentHash != null) contentHashToPrimaryPath[contentHash] else null
+            if (existingPrimary != null && existingPrimary != file.absolutePath && java.io.File(existingPrimary).exists()) {
+                Log.i(TAG, "Skipping content duplicate [${file.name}] matching $existingPrimary")
                 continue
             }
 

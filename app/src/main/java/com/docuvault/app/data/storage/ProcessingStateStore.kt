@@ -33,6 +33,31 @@ object ProcessingStateStore {
     fun fileStorageKey(file: File): String =
         "${file.parentFile?.absolutePath.orEmpty()}|${file.length()}|${file.lastModified()}"
 
+    /**
+     * Resolves the processing state for [file], falling back to [fileSummariesMap]
+     * by path if [file.lastModified] or [file.length] changed (e.g. after opening in a viewer).
+     */
+    fun resolveFileState(
+        file: File,
+        processedStatusMap: Map<String, String>,
+        fileSummariesMap: Map<String, JSONObject>
+    ): String? {
+        val byKey = processedStatusMap[fileStorageKey(file)]
+        if (byKey == STATE_LOCAL || byKey == STATE_API) return byKey
+
+        val path = file.absolutePath
+        val summary = fileSummariesMap[path]
+            ?: fileSummariesMap.values.firstOrNull { it.optString("backPath", "") == path }
+            ?: return null
+
+        val source = summary.optString("source", "")
+        return if (source.equals("API", ignoreCase = true) || source.equals("Gemini", ignoreCase = true)) {
+            STATE_API
+        } else {
+            STATE_LOCAL
+        }
+    }
+
     internal fun parseProcessedState(rawValue: Any?, summarySource: String? = null): String {
         return when (rawValue) {
             is String -> when {
