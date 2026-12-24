@@ -73,6 +73,7 @@ object DocumentTaxonomyEngine {
         if (strongAnchor != null && strongAnchor.category == DocumentCategory.IDENTITY) {
             val docTypeToken = when (strongAnchor.docType) {
                 "Aadhaar" -> if (hasWord(sourceText, "update", "enrolment", "enrollment")) "Aadhar_Update_Form" else "Aadhar_Card"
+                "BirthCertificate" -> "Birth_Certificate"
                 "PAN" -> "PAN_Card"
                 "Passport" -> "Passport"
                 "DrivingLicense" -> "Driving_License"
@@ -293,13 +294,18 @@ object DocumentTaxonomyEngine {
                 reason = "Identity Rule: ${person}_Aadhar_Update_Form_$dateToken"
             )
         }
-        if (hasWord(sourceText, "birth certificate", "registration of births")) {
-            val person = firstName ?: "Charuvi"
+        if (hasWord(sourceText, "birth certificate", "certificate of birth", "registration of births", "जन्म प्रमाण")) {
+            val tokens = buildList {
+                if (firstName != null) add(firstName)
+                add("Birth_Certificate")
+                add(dateToken)
+            }
+            val proposed = deduplicateJoin(tokens)
             return ClassificationResult(
                 category = DocumentCategory.IDENTITY,
                 subType = "Birth Certificate",
-                proposedNameWithoutExt = "${person}_BirthCtfkt_DOI$dateToken",
-                reason = "Birth Certificate Rule: ${person}_BirthCtfkt_DOI$dateToken"
+                proposedNameWithoutExt = proposed,
+                reason = "Birth Certificate Rule: $proposed"
             )
         }
         if (hasWord(sourceText, "certificate of registration of marriage", "marriage certificate")) {

@@ -19,6 +19,7 @@ import com.docuvault.app.data.remote.GeminiApiKeyStore
 import com.docuvault.app.data.remote.GeminiNamingClient
 import com.docuvault.app.data.remote.LocalLlmNamingClient
 import com.docuvault.app.data.storage.AppStorageMigration
+import com.docuvault.app.data.storage.ImageDocumentOptimizer
 import com.docuvault.app.data.storage.PhysicalRenamer
 import com.docuvault.app.data.storage.ProcessingStateStore
 import com.docuvault.app.data.storage.StorageCrawler
@@ -130,12 +131,18 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         return map
     }
 
+    private fun buildGeneratedPdfPaths(): Set<String> =
+        fileSummariesMap.values
+            .mapNotNull { it.optString("pdfPath", "").takeIf { p -> p.isNotBlank() } }
+            .toSet()
+
     private fun restorePersistedDocuments() {
         val pairedBackPaths = fileSummariesMap.values
             .mapNotNull { it.optString("backPath", "").takeIf { p -> p.isNotBlank() } }
             .toSet()
+        val generatedPdfPaths = buildGeneratedPdfPaths()
         val restored = fileSummariesMap.entries.mapNotNull { (path, json) ->
-            if (path in pairedBackPaths) return@mapNotNull null
+            if (path in pairedBackPaths || path in generatedPdfPaths) return@mapNotNull null
             val f = File(path)
             if (!f.exists()) return@mapNotNull null
             val backPathRaw = json.optString("backPath", "").takeIf { it.isNotBlank() }
@@ -160,7 +167,8 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 backPath = backFile?.absolutePath,
                 backName = backFile?.name,
                 originalBackPath = backFile?.absolutePath,
-                originalBackName = json.optString("backOriginalName", "").takeIf { it.isNotBlank() }
+                originalBackName = json.optString("backOriginalName", "").takeIf { it.isNotBlank() },
+                pdfPath = json.optString("pdfPath", "").takeIf { it.isNotBlank() && File(it).exists() }
             )
         }
         if (restored.isNotEmpty()) {
@@ -231,7 +239,8 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         categoryName: String? = null,
         backFile: File? = null,
         backOriginalName: String? = null,
-        oldBackPath: String? = null
+        oldBackPath: String? = null,
+        pdfFile: File? = null
     ) {
         if (!oldPath.isNullOrBlank() && oldPath != finalFile.absolutePath) {
             fileSummariesMap.remove(oldPath)
@@ -241,6 +250,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (backFile != null) {
             fileSummariesMap.remove(backFile.absolutePath)
+        }
+        if (pdfFile != null) {
+            fileSummariesMap.remove(pdfFile.absolutePath)
         }
         val entry = JSONObject().apply {
             put("originalName", originalName)
@@ -256,23 +268,63 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 put("backRenamedName", backFile.name)
                 if (!backOriginalName.isNullOrBlank()) put("backOriginalName", backOriginalName)
             }
+            if (pdfFile != null) {
+                put("pdfPath", pdfFile.absolutePath)
+            }
         }
         fileSummariesMap[finalFile.absolutePath] = entry
     }
+
+    private data class UnitRenameOutcome(
+        val finalFront: File,
+        val finalBack: File?,
+        val generatedPdf: File?,
+        val anyRenamed: Boolean
+    )
 
     private suspend fun renameUnitFiles(
         ctx: Context,
         frontFile: File,
         backFile: File?,
         baseNameWithoutExt: String
-    ): Triple<File, File?, Boolean> = withContext(Dispatchers.IO) {
+    ): UnitRenameOutcome = withContext(Dispatchers.IO) {
+        if (DocumentSidePairer.isImageFile(frontFile)) {
+            val optimized = ImageDocumentOptimizer.prepareOptimizedPngAndPdf(
+                context = ctx,
+                frontFile = frontFile,
+                backFile = backFile,
+                baseNameWithoutExt = baseNameWithoutExt
+            )
+            if (optimized != null) {
+                return@withContext UnitRenameOutcome(
+                    finalFront = optimized.pngFrontFile,
+                    finalBack = optimized.pngBackFile,
+                    generatedPdf = optimized.pdfFile,
+                    anyRenamed = true
+                )
+            }
+        } else if (frontFile.extension.equals("pdf", ignoreCase = true)) {
+            val optimized = ImageDocumentOptimizer.prepareOptimizedPngAndPdfFromPdf(
+                context = ctx,
+                pdfFile = frontFile,
+                baseNameWithoutExt = baseNameWithoutExt
+            )
+            if (optimized != null) {
+                return@withContext UnitRenameOutcome(
+                    finalFront = optimized.pdfFile ?: frontFile,
+                    finalBack = null,
+                    generatedPdf = optimized.pngFrontFile,
+                    anyRenamed = true
+                )
+            }
+        }
         if (backFile == null) {
             val renamedFront = PhysicalRenamer.renameFilePhysically(ctx, frontFile, baseNameWithoutExt)
-            Triple(renamedFront ?: frontFile, null, renamedFront != null)
+            UnitRenameOutcome(renamedFront ?: frontFile, null, null, renamedFront != null)
         } else {
             val renamedFront = PhysicalRenamer.renameFilePhysically(ctx, frontFile, "${baseNameWithoutExt}_Front")
             val renamedBack = PhysicalRenamer.renameFilePhysically(ctx, backFile, "${baseNameWithoutExt}_Back")
-            Triple(renamedFront ?: frontFile, renamedBack ?: backFile, renamedFront != null || renamedBack != null)
+            UnitRenameOutcome(renamedFront ?: frontFile, renamedBack ?: backFile, null, renamedFront != null || renamedBack != null)
         }
     }
 
@@ -281,7 +333,8 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         finalFront: File,
         oldBackKey: String?,
         finalBack: File?,
-        state: String
+        state: String,
+        pdfFile: File? = null
     ) {
         if (oldFrontKey != fileStorageKey(finalFront)) {
             processedStatusMap.remove(oldFrontKey)
@@ -292,6 +345,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 processedStatusMap.remove(oldBackKey)
             }
             processedStatusMap[fileStorageKey(finalBack)] = state
+        }
+        if (pdfFile != null) {
+            processedStatusMap[fileStorageKey(pdfFile)] = state
         }
     }
 
@@ -414,6 +470,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
+        val generatedPdfPaths = buildGeneratedPdfPaths()
         val contentDuplicates = mutableListOf<DuplicateEntry>()
         val contentDuplicatePaths = mutableSetOf<String>()
         if (contentHashToPrimaryPath.isNotEmpty()) {
@@ -421,6 +478,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 val state = resolveFileState(file)
                 state != ProcessingStateStore.STATE_LOCAL &&
                     state != ProcessingStateStore.STATE_API &&
+                    file.absolutePath !in generatedPdfPaths &&
                     file.absolutePath !in revertedPaths &&
                     file.absolutePath !in invalidPaths &&
                     file.absolutePath !in binaryDuplicatePaths
@@ -462,7 +520,9 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         val duplicatePaths = binaryDuplicatePaths + contentDuplicatePaths
-        val nonDuplicateFiles = discoveredFiles.filter { it.absolutePath !in duplicatePaths }
+        val nonDuplicateFiles = discoveredFiles.filter {
+            it.absolutePath !in duplicatePaths && it.absolutePath !in generatedPdfPaths
+        }
         val persistedBackMap = buildPersistedBackMap()
         val pairedUnits = DocumentSidePairer.pairFiles(
             files = nonDuplicateFiles,
@@ -733,7 +793,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
                     val oldFrontKey = fileStorageKey(file)
                     val oldBackKey = backFile?.let { fileStorageKey(it) }
-                    val (finalFile, finalBack, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
+                    val (finalFile, finalBack, _, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
                     markUnitProcessed(oldFrontKey, finalFile, oldBackKey, finalBack, ProcessingStateStore.STATE_LOCAL)
                     if (contentHash != null) {
                         contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
@@ -792,7 +852,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
                         val oldFrontKey = fileStorageKey(file)
                         val oldBackKey = backFile?.let { fileStorageKey(it) }
-                        val (finalFile, finalBack, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
+                        val (finalFile, finalBack, _, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
                         markUnitProcessed(oldFrontKey, finalFile, oldBackKey, finalBack, ProcessingStateStore.STATE_LOCAL)
                         if (contentHash != null) {
                             contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
@@ -886,7 +946,7 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     ?.takeIf { it.isNotBlank() }
                     ?: file.name
 
-                val (finalFile, finalBack, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
+                val (finalFile, finalBack, _, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
                 markUnitProcessed(oldFrontKey, finalFile, oldBackKey, finalBack, ProcessingStateStore.STATE_API)
                 if (contentHash != null) {
                     contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
@@ -966,8 +1026,12 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
                 val oldFrontKey = fileStorageKey(file)
                 val oldBackKey = backFile?.let { fileStorageKey(it) }
-                val (finalFile, finalBack, anyRenamed) = renameUnitFiles(ctx, file, backFile, chosenName)
-                markUnitProcessed(oldFrontKey, finalFile, oldBackKey, finalBack, ProcessingStateStore.STATE_LOCAL)
+                val outcome = renameUnitFiles(ctx, file, backFile, chosenName)
+                val finalFile = outcome.finalFront
+                val finalBack = outcome.finalBack
+                val generatedPdf = outcome.generatedPdf
+                val anyRenamed = outcome.anyRenamed
+                markUnitProcessed(oldFrontKey, finalFile, oldBackKey, finalBack, ProcessingStateStore.STATE_LOCAL, generatedPdf)
                 if (contentHash != null) {
                     contentHashToPrimaryPath.putIfAbsent(contentHash, finalFile.absolutePath)
                 }
@@ -980,7 +1044,8 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     categoryName = chosenCategory.name,
                     backFile = finalBack,
                     backOriginalName = originalBackName,
-                    oldBackPath = backFile?.absolutePath
+                    oldBackPath = backFile?.absolutePath,
+                    pdfFile = generatedPdf
                 )
                 savePersistedSets()
 
@@ -1005,7 +1070,8 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
                         backPath = finalBack?.absolutePath,
                         backName = finalBack?.name,
                         originalBackPath = backFile?.absolutePath,
-                        originalBackName = originalBackName
+                        originalBackName = originalBackName,
+                        pdfPath = generatedPdf?.absolutePath
                     )
                 )
                 delay(300L)
@@ -1040,7 +1106,10 @@ class DocuVaultViewModel(application: Application) : AndroidViewModel(applicatio
         val postRenameFiles = withContext(Dispatchers.IO) {
             StorageCrawler.crawl(maxFiles = 2000)
         }
-        val postRenameNonDuplicates = postRenameFiles.filter { it.absolutePath !in duplicatePaths }
+        val postRenamePdfPaths = buildGeneratedPdfPaths()
+        val postRenameNonDuplicates = postRenameFiles.filter {
+            it.absolutePath !in duplicatePaths && it.absolutePath !in postRenamePdfPaths
+        }
         val postRenameUnits = DocumentSidePairer.pairFiles(
             files = postRenameNonDuplicates,
             persistedBackByPrimary = buildPersistedBackMap()

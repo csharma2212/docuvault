@@ -315,8 +315,11 @@ class DocuVaultDocumentsProvider : DocumentsProvider() {
                 val json = JSONObject(rawSummaries)
                 val pairedBackPaths = mutableSetOf<String>()
                 json.keys().forEach { path ->
-                    val bp = json.optJSONObject(path)?.optString("backPath", "").orEmpty()
+                    val obj = json.optJSONObject(path)
+                    val bp = obj?.optString("backPath", "").orEmpty()
                     if (bp.isNotBlank()) pairedBackPaths.add(bp)
+                    val pp = obj?.optString("pdfPath", "").orEmpty()
+                    if (pp.isNotBlank()) pairedBackPaths.add(pp)
                 }
                 json.keys().forEach { path ->
                     if (path in pairedBackPaths) return@forEach

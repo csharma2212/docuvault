@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -98,6 +99,7 @@ import com.docuvault.app.domain.search.DocumentSearchEngine
 import com.docuvault.app.domain.search.DocumentSortOption
 import com.docuvault.app.ui.components.BatchProcessingBanner
 import com.docuvault.app.ui.components.DocumentCard
+import com.docuvault.app.ui.components.DocumentReviewDialog
 import com.docuvault.app.ui.components.DuplicateCard
 import com.docuvault.app.ui.components.MetricRow
 import com.docuvault.app.ui.theme.DocuVaultColors
@@ -685,6 +687,7 @@ private fun OrganizedTab(
     var selectedCategory by remember { mutableStateOf<DocumentCategory?>(null) }
     var selectedFileType by remember { mutableStateOf(DocumentFileTypeFilter.ALL) }
     var selectedSortOption by remember { mutableStateOf(DocumentSortOption.RELEVANCE) }
+    var reviewIndex by remember { mutableStateOf<Int?>(null) }
 
     val filteredDocs = remember(docs, searchQuery, selectedCategory, selectedFileType, selectedSortOption) {
         DocumentSearchEngine.filterAndSearch(
@@ -966,8 +969,13 @@ private fun OrganizedTab(
                     fontWeight = FontWeight.Bold
                 )
             }
-            items(filteredDocs, key = { it.id }) { doc ->
-                DocumentCard(doc = doc, onOpenFile = onOpenFile, onUndo = onUndo)
+            itemsIndexed(filteredDocs, key = { _, doc -> doc.id }) { idx, doc ->
+                DocumentCard(
+                    doc = doc,
+                    onOpenFile = onOpenFile,
+                    onUndo = onUndo,
+                    onReview = { reviewIndex = idx }
+                )
             }
         }
 
@@ -993,6 +1001,17 @@ private fun OrganizedTab(
                 DocumentCard(doc = doc, onOpenFile = onOpenFile, onUndo = onUndo)
             }
         }
+    }
+
+    val activeReviewIdx = reviewIndex
+    if (activeReviewIdx != null && activeReviewIdx in filteredDocs.indices) {
+        DocumentReviewDialog(
+            documents = filteredDocs,
+            currentIndex = activeReviewIdx,
+            onIndexChange = { reviewIndex = it },
+            onOpenFile = onOpenFile,
+            onDismiss = { reviewIndex = null }
+        )
     }
 
 }

@@ -57,8 +57,17 @@ object DocumentTextExtractor {
 
     private suspend fun extractFromImage(context: Context, file: File): String {
         return try {
-            val image = InputImage.fromFilePath(context, Uri.fromFile(file))
-            extractFromInputImage(image)
+            val uprightBitmap = com.docuvault.app.data.storage.ImageDocumentOptimizer.decodeUprightBitmap(file)
+            if (uprightBitmap != null) {
+                try {
+                    extractFromInputImage(InputImage.fromBitmap(uprightBitmap, 0))
+                } finally {
+                    uprightBitmap.recycle()
+                }
+            } else {
+                val image = InputImage.fromFilePath(context, Uri.fromFile(file))
+                extractFromInputImage(image)
+            }
         } catch (_: Exception) {
             ""
         }

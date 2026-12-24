@@ -682,4 +682,38 @@ class DocuVaultUnitTest {
             ProcessingStateStore.resolveFileState(back, statusMap, summariesMap)
         )
     }
+
+    @Test
+    fun imageDocumentOptimizer_enforcesUnderTwoMegabytesAndSampleSize() {
+        assertTrue(com.docuvault.app.data.storage.ImageDocumentOptimizer.MAX_OPTIMIZED_BYTES < 2 * 1024 * 1024)
+        assertEquals(1, com.docuvault.app.data.storage.ImageDocumentOptimizer.computeInSampleSize(1600, 2000, 2200))
+        assertEquals(2, com.docuvault.app.data.storage.ImageDocumentOptimizer.computeInSampleSize(4500, 6000, 2200))
+        assertEquals(4, com.docuvault.app.data.storage.ImageDocumentOptimizer.computeInSampleSize(9000, 12000, 2200))
+    }
+
+    @Test
+    fun birthCertificate_withAadhaarMention_isRenamedAsBirthCertificateNotAadhaar() {
+        val birthCertText = """
+            BIRTH CERTIFICATE
+            Department of Planning, Govt of Uttar Pradesh
+            Registration of Births and Deaths Act, 1969
+            Name: CHARUVI SHARMA
+            Date of Birth: 02-05-2019
+            Place of Birth: Noida
+            Name of Mother: Priya Sharma  Mother Aadhaar No: 1234 5678 9012
+            Name of Father: Chandan Sharma  Father Aadhaar No: 9876 5432 1098
+        """.trimIndent()
+        val anchor = DocumentAnchorDetector.detectStrongAnchor(birthCertText)
+        assertEquals("BirthCertificate", anchor?.docType)
+
+        val result = DocumentTaxonomyEngine.classify(
+            extractedText = birthCertText,
+            originalFileName = "scan_001.jpg",
+            extension = "jpg",
+            fallbackTimestampMs = 0L
+        )
+        assertEquals(DocumentCategory.IDENTITY, result.category)
+        assertTrue(result.proposedNameWithoutExt.contains("Birth_Certificate"))
+        assertFalse(result.proposedNameWithoutExt.contains("Aadhar", ignoreCase = true))
+    }
 }

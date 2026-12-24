@@ -18,10 +18,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -156,7 +161,8 @@ fun DocumentCard(
     doc: DocumentEntity,
     onOpenFile: (DocumentEntity, String?) -> Unit,
     onUndo: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onReview: (() -> Unit)? = null
 ) {
     val tagColor = when (doc.category) {
         DocumentCategory.MEDICAL -> DocuVaultColors.AccentRose
@@ -180,12 +186,32 @@ fun DocumentCard(
     }
     var showApiDialog by remember { mutableStateOf(false) }
     var showSideChooserDialog by remember { mutableStateOf(false) }
+    var filesExpanded by remember { mutableStateOf(false) }
+
+    val fileVersions = remember(doc.currentPath, doc.backPath, doc.pdfPath) {
+        buildList {
+            val primaryExt = doc.currentName.substringAfterLast('.', "").uppercase()
+            val primaryLabel = if (doc.hasBackSide) "Front ($primaryExt)" else primaryExt.ifBlank { "File" }
+            add(Triple(primaryLabel, doc.currentName, doc.currentPath))
+            if (!doc.backPath.isNullOrBlank()) {
+                val backExt = (doc.backName ?: "Back").substringAfterLast('.', "").uppercase()
+                add(Triple("Back ($backExt)", doc.backName ?: "Back Side", doc.backPath))
+            }
+            if (!doc.pdfPath.isNullOrBlank()) {
+                val compFile = java.io.File(doc.pdfPath)
+                val compExt = compFile.extension.uppercase().ifBlank { "PDF" }
+                add(Triple(compExt, compFile.name, doc.pdfPath))
+            }
+        }
+    }
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .clickable {
-                if (doc.hasBackSide) {
+                if (onReview != null) {
+                    onReview()
+                } else if (doc.hasBackSide) {
                     showSideChooserDialog = true
                 } else {
                     onOpenFile(doc, null)
@@ -302,6 +328,70 @@ fun DocumentCard(
                 )
             }
 
+            if (fileVersions.size > 1) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(DocuVaultColors.Surface2)
+                        .border(1.dp, DocuVaultColors.Border, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { filesExpanded = !filesExpanded },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Files (${fileVersions.size}): ${fileVersions.joinToString(" + ") { it.first }}",
+                            color = DocuVaultColors.Primary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (filesExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (filesExpanded) "Collapse files" else "Expand files",
+                            tint = DocuVaultColors.Primary
+                        )
+                    }
+                    if (filesExpanded) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        fileVersions.forEach { (label, fileName, path) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onOpenFile(doc, path) }
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "$label: $fileName",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Open",
+                                    color = DocuVaultColors.AccentGreen,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(
@@ -320,6 +410,19 @@ fun DocumentCard(
                     modifier = Modifier.weight(1f)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onReview != null) {
+                        OutlinedButton(
+                            onClick = onReview,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, DocuVaultColors.Primary.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = DocuVaultColors.Primary)
+                        ) {
+                            Text(text = "Review", fontSize = 11.sp)
+                        }
+                        if (doc.isRenamed) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                    }
                     if (!doc.apiPrompt.isNullOrBlank() || !doc.apiResponse.isNullOrBlank()) {
                         OutlinedButton(
                             onClick = { showApiDialog = true },
@@ -543,4 +646,138 @@ fun DuplicateCard(
             }
         }
     }
+}
+
+@Composable
+fun DocumentReviewDialog(
+    documents: List<DocumentEntity>,
+    currentIndex: Int,
+    onIndexChange: (Int) -> Unit,
+    onOpenFile: (DocumentEntity, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val doc = documents.getOrNull(currentIndex) ?: return
+    val fileVersions = remember(doc.currentPath, doc.backPath, doc.pdfPath) {
+        buildList {
+            val primaryExt = doc.currentName.substringAfterLast('.', "").uppercase()
+            val primaryLabel = if (doc.hasBackSide) "Front ($primaryExt)" else primaryExt.ifBlank { "File" }
+            add(Triple(primaryLabel, doc.currentName, doc.currentPath))
+            if (!doc.backPath.isNullOrBlank()) {
+                val backExt = (doc.backName ?: "Back").substringAfterLast('.', "").uppercase()
+                add(Triple("Back ($backExt)", doc.backName ?: "Back Side", doc.backPath))
+            }
+            if (!doc.pdfPath.isNullOrBlank()) {
+                val compFile = java.io.File(doc.pdfPath)
+                val compExt = compFile.extension.uppercase().ifBlank { "PDF" }
+                add(Triple(compExt, compFile.name, doc.pdfPath))
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DocuVaultColors.Surface1,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Review (${currentIndex + 1} of ${documents.size})",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = doc.category.displayName.uppercase(),
+                    color = DocuVaultColors.Primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = doc.currentName,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = doc.aiReason,
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 11.sp
+                )
+                if (doc.contentSummary.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(DocuVaultColors.Surface2)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = doc.contentSummary,
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+                fileVersions.forEach { (label, fileName, path) ->
+                    OutlinedButton(
+                        onClick = { onOpenFile(doc, path) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, DocuVaultColors.Primary.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = "Open $label: $fileName",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { if (currentIndex > 0) onIndexChange(currentIndex - 1) },
+                    enabled = currentIndex > 0,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("◀ Previous", fontSize = 11.sp)
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Close", color = DocuVaultColors.TextMuted, fontSize = 11.sp)
+                }
+                Button(
+                    onClick = { if (currentIndex < documents.lastIndex) onIndexChange(currentIndex + 1) },
+                    enabled = currentIndex < documents.lastIndex,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DocuVaultColors.Primary,
+                        contentColor = Color(0xFF030712)
+                    )
+                ) {
+                    Text("Next ▶", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    )
 }

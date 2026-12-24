@@ -25,6 +25,7 @@ object DocumentAnchorDetector {
         val header = extractedText.take((extractedText.length / 4).coerceAtLeast(300))
 
         val candidates = listOf(
+            scoreBirthCertificate(extractedText, header),
             scoreAadhaar(extractedText, header),
             scorePan(extractedText, header),
             scorePassport(extractedText, header),
@@ -48,6 +49,30 @@ object DocumentAnchorDetector {
         if (!inText) return 0
         val headerBonus = if (header.contains(phrase, ignoreCase = true)) 10 else 0
         return weight + headerBonus
+    }
+
+    private fun scoreBirthCertificate(text: String, header: String): DocumentAnchorMatch {
+        var score = 0
+        score += scorePhrase(text, header, "birth certificate", 95)
+        score += scorePhrase(text, header, "certificate of birth", 95)
+        score += scorePhrase(text, header, "जन्म प्रमाण पत्र", 95)
+        score += scorePhrase(text, header, "जन्म प्रमाण-पत्र", 95)
+        score += scorePhrase(text, header, "registration of births and deaths", 80)
+        score += scorePhrase(text, header, "registration of births", 75)
+        score += scorePhrase(text, header, "registrar of births", 75)
+        score += scorePhrase(text, header, "place of birth", 35)
+        score += scorePhrase(text, header, "name of mother", 30)
+        score += scorePhrase(text, header, "name of father", 30)
+        score += scorePhrase(text, header, "date of registration", 25)
+        score += scorePhrase(text, header, "date of birth", 20)
+
+        return DocumentAnchorMatch(
+            category = DocumentCategory.IDENTITY,
+            docType = "BirthCertificate",
+            score = score,
+            requiredTokens = setOf("birth"),
+            forbiddenTokens = setOf("aadhar", "aadhaar", "pan", "passport", "insurance", "policy", "boardingpass")
+        )
     }
 
     private fun scoreAadhaar(text: String, header: String): DocumentAnchorMatch {

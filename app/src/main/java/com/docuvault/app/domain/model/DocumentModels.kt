@@ -38,7 +38,8 @@ data class DocumentEntity(
     val backPath: String? = null,
     val backName: String? = null,
     val originalBackPath: String? = null,
-    val originalBackName: String? = null
+    val originalBackName: String? = null,
+    val pdfPath: String? = null
 ) {
     val hasBackSide: Boolean
         get() = !backPath.isNullOrBlank()

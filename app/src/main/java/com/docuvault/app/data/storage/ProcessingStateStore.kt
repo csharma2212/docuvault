@@ -47,7 +47,9 @@ object ProcessingStateStore {
 
         val path = file.absolutePath
         val summary = fileSummariesMap[path]
-            ?: fileSummariesMap.values.firstOrNull { it.optString("backPath", "") == path }
+            ?: fileSummariesMap.values.firstOrNull {
+                it.optString("backPath", "") == path || it.optString("pdfPath", "") == path
+            }
             ?: return null
 
         val source = summary.optString("source", "")
@@ -151,7 +153,8 @@ object ProcessingStateStore {
         contentHash: String? = null,
         backFile: File? = null,
         backOriginalName: String? = null,
-        oldBackPath: String? = null
+        oldBackPath: String? = null,
+        pdfFile: File? = null
     ) {
         if (!oldPath.isNullOrBlank() && oldPath != finalFile.absolutePath) {
             snapshot.fileSummariesMap.remove(oldPath)
@@ -161,6 +164,9 @@ object ProcessingStateStore {
         }
         if (backFile != null) {
             snapshot.fileSummariesMap.remove(backFile.absolutePath)
+        }
+        if (pdfFile != null) {
+            snapshot.fileSummariesMap.remove(pdfFile.absolutePath)
         }
         val entry = JSONObject().apply {
             put("originalName", originalName)
@@ -175,6 +181,9 @@ object ProcessingStateStore {
                 put("backPath", backFile.absolutePath)
                 put("backRenamedName", backFile.name)
                 if (!backOriginalName.isNullOrBlank()) put("backOriginalName", backOriginalName)
+            }
+            if (pdfFile != null) {
+                put("pdfPath", pdfFile.absolutePath)
             }
         }
         snapshot.fileSummariesMap[finalFile.absolutePath] = entry
